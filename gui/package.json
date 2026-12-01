@@ -9,7 +9,7 @@
   "dependencies": {
     "@mantine/core": "9.8.2",
     "@mantine/hooks": "9.8.2",
-    "lucide-react": "1.78.0",
+    "lucide-react": "1.79.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
