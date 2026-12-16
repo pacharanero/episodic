@@ -42,25 +42,58 @@ eps episode new 2026-09-15 'First episode'
 
 ## See it work
 
-```console
-$ eps episode new 2026-09-15 'EHRs and cognitive load' --guest 'Dr Example'
+```bash
+eps episode new 2026-09-15 'EHRs and cognitive load' --guest 'Dr Example'
+```
+
+Example output:
+
+```text
 Created episodes/in-planning/2026.09.15-ehrs-and-cognitive-load
   2026.09.15-ehrs-and-cognitive-load.md (160 bytes)
   2026.09.15-ehrs-and-cognitive-load.episode-data.md (2270 bytes)
+```
 
-$ eps audio process 2026.09.15-ehrs-and-cognitive-load.mp4
+```bash
+eps audio process 2026.09.15-ehrs-and-cognitive-load.mp4
+```
+
+Example output:
+
+```text
 Wrote ./2026.09.15-ehrs-and-cognitive-load.processed.mp4
   measured -19.0 LUFS, normalised to -16.0 LUFS
+```
 
-$ eps transcript extract 2026.09.15-ehrs-and-cognitive-load.processed.mp4
+```bash
+eps transcript extract 2026.09.15-ehrs-and-cognitive-load.processed.mp4
+```
+
+Example output:
+
+```text
 Wrote ./2026.09.15-ehrs-and-cognitive-load.wav
+```
 
-$ eps transcript transcribe 2026.09.15-ehrs-and-cognitive-load.wav
+```bash
+eps transcript transcribe 2026.09.15-ehrs-and-cognitive-load.wav
+```
+
+Example output:
+
+```text
 Transcribing with turbo on cpu; this takes a while.
 Transcript: removed 10 of 233 cues: 10 repeated cue(s) from 20:55 over silence (-91.0 dBFS peak)
 Wrote ./2026.09.15-ehrs-and-cognitive-load.srt, ./2026.09.15-ehrs-and-cognitive-load.vtt, ...
+```
 
-$ eps episode validate .
+```bash
+eps episode validate .
+```
+
+Example output:
+
+```text
 Episode: EHRs and cognitive load
 Stage: in-planning
 Ready for upload: no
@@ -75,8 +108,13 @@ Next action: Record the episode
 
 Then `eps metadata chapters|tags|description`, `eps thumbnail frames|compose`, and `eps youtube upload --apply`, which records only what YouTube confirms:
 
-```console
-$ eps youtube upload 2026.09.15-ehrs-and-cognitive-load --apply
+```bash
+eps youtube upload 2026.09.15-ehrs-and-cognitive-load --apply
+```
+
+Example output:
+
+```text
 Video ID: dQw4w9WgXcQ
   confirmed: upload
   confirmed: captions (1 track(s))
