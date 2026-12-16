@@ -121,15 +121,17 @@ impl YouTubeApi {
 
 /// Choose a TLS backend explicitly.
 ///
-/// Both `ring` and `aws-lc-rs` end up in the dependency graph through
+/// More than one rustls provider can end up in the dependency graph through
 /// different crates, and rustls refuses to guess between them: without this it
-/// panics on the first connection. Installing once is idempotent, and a
-/// competing install by another component is not an error.
+/// panics on the first connection. `aws-lc-rs` is the provider rustls
+/// recommends; it prefers post-quantum key exchange, which `ring` cannot do.
+/// Installing once is idempotent, and a competing install by another
+/// component is not an error.
 fn install_crypto_provider() {
     use std::sync::Once;
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 
@@ -364,6 +366,27 @@ pub fn validate_privacy(value: &str) -> Result<()> {
 mod tests {
     use super::*;
     use google_youtube3::common::Delegate;
+
+    /// The connector takes the process-wide default provider, so the install
+    /// is what decides whether connections negotiate post-quantum key
+    /// exchange, and whether rustls panics on an ambiguous choice.
+    #[test]
+    fn connections_use_aws_lc_rs_with_post_quantum_key_exchange_first() {
+        install_crypto_provider();
+        let provider =
+            rustls::crypto::CryptoProvider::get_default().expect("a provider is installed");
+        assert_eq!(
+            provider.kx_groups.first().map(|group| group.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768)
+        );
+        hyper_rustls::HttpsConnectorBuilder::new()
+            .with_native_roots()
+            .expect("system certificate roots are available")
+            .https_only()
+            .enable_http1()
+            .enable_http2()
+            .build();
+    }
 
     #[test]
     fn upload_sessions_survive_an_interrupted_invocation_and_clear_on_success() {
