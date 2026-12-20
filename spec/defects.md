@@ -254,6 +254,16 @@ Fixed at the shared boundary: `episode::stage_directory` finds the stage directo
 
 ---
 
+## F11 - A model that exited without reading its prompt killed eps silently
+
+- [x] **Fixed.** Found 2026-12-20 reproducing two intermittent CI failures (`a_model_that_never_satisfies_the_contract_writes_nothing`, `an_empty_model_response_is_a_failure_not_an_artefact`).
+
+The `cli` model provider wrote the prompt into the model's stdin pipe from a background thread. When the model exited before reading it, the write raised SIGPIPE, and because `eps` restores SIGPIPE's default action so that `eps ... | head` ends quietly, the signal killed `eps` mid-run with no error message and a non-zero exit. With a short prompt this was a race, which is why CI failed only occasionally. With a prompt larger than the pipe buffer (64 KB on Linux) it happened every time, so a real model CLI that rejects a bad key or model name without reading its input would have stopped a long generation without saying why.
+
+The prompt now reaches the model through an unlinked temporary file, so there is no pipe to close and no writer thread. Covered by `a_model_that_fails_before_reading_its_prompt_is_reported`, which failed on every run before the fix, and `the_model_reads_its_prompt_on_standard_input`. The intermittent tests passed in 60 consecutive suite runs afterwards. No other command writes to a child process's stdin.
+
+---
+
 ## Not defects
 
 Recorded so they are not re-reported.

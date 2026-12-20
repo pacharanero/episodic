@@ -12,7 +12,7 @@ use crate::channel::{ChannelConfig, LlmProfile};
 use crate::tool::Tool;
 use anyhow::{Context, Result, bail};
 use serde_json::json;
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -135,28 +135,28 @@ impl<'a> Model<'a> {
             arguments.push(prompt.to_owned());
         }
 
-        let mut child = Command::new(&tool.path)
+        // The prompt reaches the model as an unlinked temporary file, not a
+        // pipe. Through a pipe, a model that exits before reading its input
+        // (a bad key, an unknown model) closes it under the writer, and with
+        // SIGPIPE at its default for clean `| head` output that write killed
+        // eps without a word. A file also needs no writer thread to keep a
+        // prompt larger than the pipe buffer from deadlocking.
+        let input = if by_argument {
+            Stdio::null()
+        } else {
+            let mut file = tempfile::tempfile().context("could not stage the prompt")?;
+            file.write_all(prompt.as_bytes())?;
+            file.seek(SeekFrom::Start(0))?;
+            Stdio::from(file)
+        };
+
+        let child = Command::new(&tool.path)
             .args(&arguments)
-            .stdin(if by_argument {
-                Stdio::null()
-            } else {
-                Stdio::piped()
-            })
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("could not run {}", tool.path.display()))?;
-
-        // Feed stdin from its own thread: a prompt carrying a condensed
-        // transcript can exceed the pipe buffer, and writing it inline would
-        // deadlock against a child that has not started reading yet.
-        if !by_argument {
-            let mut stdin = child.stdin.take().expect("stdin was piped");
-            let prompt = prompt.to_owned();
-            thread::spawn(move || {
-                let _ = stdin.write_all(prompt.as_bytes());
-            });
-        }
 
         let pid = child.id();
         let (sender, receiver) = mpsc::channel();

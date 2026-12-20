@@ -1629,6 +1629,77 @@ fn a_model_that_never_satisfies_the_contract_writes_nothing() {
 }
 
 #[test]
+fn the_model_reads_its_prompt_on_standard_input() {
+    let script = format!(
+        "prompt=$(cat)\n\
+         case \"$prompt\" in\n\
+         *'[6:00] closing words'*) cat <<'CHAPTERS'\n{VALID_CHAPTERS}\nCHAPTERS\n;;\n\
+         *) echo 'no prompt on stdin' >&2; exit 1 ;;\n\
+         esac\n"
+    );
+    let (workspace, transcript) = metadata_workspace(&script);
+    let output = workspace.root.join("chapters.txt");
+
+    let result = cargo_bin_cmd!("eps")
+        .arg("--config")
+        .arg(&workspace.config)
+        .args([
+            "metadata",
+            "chapters",
+            transcript.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+        ])
+        .current_dir(&workspace.root)
+        .output()
+        .unwrap();
+
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        fs::read_to_string(&output)
+            .unwrap()
+            .starts_with("0:00 Introduction")
+    );
+}
+
+#[test]
+fn a_model_that_fails_before_reading_its_prompt_is_reported() {
+    // A model CLI that exits on a bad key or model name without reading its
+    // input, offered a prompt larger than a pipe buffer. Feeding that through
+    // a pipe raised SIGPIPE, which killed eps without a word.
+    let (workspace, transcript) = metadata_workspace("echo 'unknown model' >&2\nexit 2");
+    fs::write(
+        workspace.root.join("prompts/chapters.md"),
+        format!("{}\n\n{{{{transcript}}}}\n", "Background. ".repeat(20_000)),
+    )
+    .unwrap();
+    let output = workspace.root.join("chapters.txt");
+
+    let result = cargo_bin_cmd!("eps")
+        .arg("--config")
+        .arg(&workspace.config)
+        .args([
+            "metadata",
+            "chapters",
+            transcript.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+        ])
+        .current_dir(&workspace.root)
+        .output()
+        .unwrap();
+
+    assert!(!result.status.success());
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(stderr.contains("unknown model"), "{stderr}");
+    assert!(!output.exists());
+}
+
+#[test]
 fn an_empty_model_response_is_a_failure_not_an_artefact() {
     let (workspace, transcript) = metadata_workspace("exit 0");
     let output = workspace.root.join("chapters.txt");
