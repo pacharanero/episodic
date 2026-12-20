@@ -797,6 +797,24 @@ impl Document {
     /// Platform sections under the publicity heading, read with the same
     /// fence-aware scan as the writers. A record without the section has none.
     pub fn social_sections(&self) -> Vec<SocialSection> {
+        self.publicity_sections()
+            .into_iter()
+            .filter_map(|(section, platform_shaped)| platform_shaped.then_some(section))
+            .collect()
+    }
+
+    /// One named section under the publicity heading, whatever its shape, so
+    /// an archive section (`Archive post URL`, `Posted`) can be read too.
+    pub fn publicity_section(&self, name: &str) -> Option<SocialSection> {
+        self.publicity_sections()
+            .into_iter()
+            .map(|(section, _)| section)
+            .find(|section| section.platform.eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Every section under the publicity heading, with whether it is shaped
+    /// like a social platform.
+    fn publicity_sections(&self) -> Vec<(SocialSection, bool)> {
         let info = self.structure();
         let Ok((heading, body)) = self.locate_section(SOCIAL_HEADINGS, &info) else {
             return Vec::new();
@@ -835,7 +853,7 @@ impl Document {
                             platform_shaped = true;
                             section.post_url = value;
                         }
-                        "Post Date" => section.post_date = value,
+                        "Post Date" | "Posted" => section.post_date = value,
                         _ => {}
                     }
                 }
@@ -858,9 +876,7 @@ impl Document {
                     }
                 }
             }
-            if platform_shaped {
-                sections.push(section);
-            }
+            sections.push((section, platform_shaped));
         }
         sections
     }
@@ -1309,6 +1325,22 @@ Human notes.
             sections[1].draft.as_deref(),
             Some("- **Post URL**: not a field")
         );
+
+        // Archive sections are not platforms, but can still be read by name.
+        let archive = document(source).publicity_section("forum archive").unwrap();
+        assert_eq!(archive.platform, "Forum Archive");
+        assert_eq!(archive.post_date, None);
+        let posted = "## Social Media & Publicity\n\n### Forum Archive\n\n- **Archive post URL**: https://forum.invalid/t/1\n- **Posted**: 2026-04-27T12:45:22Z\n";
+        assert!(document(posted).social_sections().is_empty());
+        assert_eq!(
+            document(posted)
+                .publicity_section("Forum Archive")
+                .unwrap()
+                .post_date
+                .as_deref(),
+            Some("2026-04-27T12:45:22Z")
+        );
+        assert!(document(posted).publicity_section("Bluesky").is_none());
     }
 
     #[test]

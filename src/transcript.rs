@@ -16,6 +16,7 @@
 //! track episode duration rather than cue count, and fixed it reproducibly.
 
 use anyhow::{Context, Result, bail};
+use serde::Serialize;
 use std::fmt::Write as _;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,9 +92,17 @@ pub fn end_seconds(cues: &[Cue]) -> u64 {
     cues.iter().map(|cue| cue.end).fold(0.0, f64::max) as u64
 }
 
-/// One line per block: `[M:SS] words spoken during this block`.
-pub fn condense(cues: &[Cue], block_seconds: f64) -> String {
-    let mut digest = String::new();
+/// The words spoken from `start` until the next block begins.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Block {
+    pub start: f64,
+    pub text: String,
+}
+
+/// Group cues into blocks of roughly `block_seconds`, each starting at its
+/// first cue, so reading length tracks duration rather than cue count.
+pub fn blocks(cues: &[Cue], block_seconds: f64) -> Vec<Block> {
+    let mut blocks = Vec::new();
     let mut block_start: Option<f64> = None;
     let mut spoken: Vec<&str> = Vec::new();
 
@@ -101,7 +110,10 @@ pub fn condense(cues: &[Cue], block_seconds: f64) -> String {
         match block_start {
             None => block_start = Some(cue.start),
             Some(start) if cue.start - start >= block_seconds => {
-                let _ = writeln!(digest, "[{}] {}", format_timestamp(start), spoken.join(" "));
+                blocks.push(Block {
+                    start,
+                    text: spoken.join(" "),
+                });
                 block_start = Some(cue.start);
                 spoken.clear();
             }
@@ -112,7 +124,19 @@ pub fn condense(cues: &[Cue], block_seconds: f64) -> String {
     if let Some(start) = block_start
         && !spoken.is_empty()
     {
-        let _ = writeln!(digest, "[{}] {}", format_timestamp(start), spoken.join(" "));
+        blocks.push(Block {
+            start,
+            text: spoken.join(" "),
+        });
+    }
+    blocks
+}
+
+/// One line per block: `[M:SS] words spoken during this block`.
+pub fn condense(cues: &[Cue], block_seconds: f64) -> String {
+    let mut digest = String::new();
+    for block in blocks(cues, block_seconds) {
+        let _ = writeln!(digest, "[{}] {}", format_timestamp(block.start), block.text);
     }
     digest
 }
@@ -306,6 +330,20 @@ mod tests {
             digest,
             "[0:00] Hello and welcome to the show\n[1:00] A later thought\n"
         );
+        assert_eq!(
+            blocks(&parse(SAMPLE), 30.0),
+            [
+                Block {
+                    start: 0.0,
+                    text: "Hello and welcome to the show".into()
+                },
+                Block {
+                    start: 60.0,
+                    text: "A later thought".into()
+                },
+            ]
+        );
+        assert!(blocks(&[], 30.0).is_empty());
     }
 
     #[test]

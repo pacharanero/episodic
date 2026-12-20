@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, CopyButton, Group, Modal, ScrollArea, Table, Title } from '@mantine/core';
-import { ArrowLeft, Check, Copy, Eye, FolderOpen } from 'lucide-react';
-import { framePath, loadPreview, thumbnailPath, type Entry, type Preview, type Publicity } from './api';
+import { ArrowLeft, Check, ClipboardCopy, Copy, ExternalLink, Eye, FolderOpen } from 'lucide-react';
+import { framePath, loadPreview, thumbnailPath, type Entry, type Link, type Preview, type Publicity } from './api';
 import { AuthImage, IconLink, LabelledLink, MilestoneList, milestoneSummary } from './components';
+import { TranscriptSection } from './transcript';
 
 /** Artefact kinds the server can preview as text. */
 const PREVIEWABLE = new Set(['metadata', 'show_notes', 'chapters', 'tags', 'description', 'captions']);
@@ -27,6 +28,8 @@ export function EpisodeView({ item, back }: { item: Entry; back: () => void }) {
   useEffect(() => { heading.current?.focus(); }, [item.entry.path]);
   const base = report?.base ?? item.entry.base;
   const title = report?.fields.title ?? item.entry.base;
+  const captions = report?.artefacts.find(artefact => artefact.kind === 'captions' && artefact.exists);
+  const captionsVersion = captions ? `${captions.bytes ?? 0}` : null;
 
   return <article className="episode-view">
     <Button variant="subtle" leftSection={<ArrowLeft size={16} />} onClick={back}>Episodes</Button>
@@ -94,6 +97,8 @@ export function EpisodeView({ item, back }: { item: Entry; back: () => void }) {
             </Table.Tbody></Table></ScrollArea>
           </section>
 
+          <TranscriptSection base={base} version={captionsVersion} />
+
           <section aria-labelledby="findings">
             <h3 id="findings">Findings</h3>
             {report.findings.length === 0 ? <p>No findings from local inspection.</p> : <ul>{report.findings.map(finding => <li key={`${finding.code}:${finding.message}`}><strong className="status" data-status={finding.severity}>{finding.severity}: </strong>{finding.message}</li>)}</ul>}
@@ -104,7 +109,7 @@ export function EpisodeView({ item, back }: { item: Entry; back: () => void }) {
 
       <aside className="tools" aria-labelledby="links-and-tools">
         <h3 id="links-and-tools">Links and tools</h3>
-        <LinkGroup title="YouTube" empty="No video ID recorded yet." links={item.links.youtube} />
+        <LinkGroup title="YouTube" empty="No video ID recorded yet." links={item.links.youtube} copyable="youtube_watch" />
         {item.links.recording.length > 0 && <LinkGroup title="Recording" links={item.links.recording} />}
         {item.links.destinations.length > 0 && <LinkGroup title="Channel destinations" links={item.links.destinations} />}
         <section aria-labelledby="publicity">
@@ -112,7 +117,7 @@ export function EpisodeView({ item, back }: { item: Entry; back: () => void }) {
           {item.links.publicity.length === 0
             ? <p className="muted">No publicity sections in the episode record.</p>
             : item.links.publicity.map(entry => <PublicityItem key={entry.platform} item={entry} />)}
-          <p className="muted">Compose links open the platform's own composer. Nothing is posted from here.</p>
+          <p className="muted">Compose opens the platform's own composer with the text filled in. Where a composer cannot be filled in, copy and open copies the text first, for you to paste. Nothing is posted from here.</p>
         </section>
       </aside>
     </div>
@@ -124,19 +129,26 @@ export function EpisodeView({ item, back }: { item: Entry; back: () => void }) {
   </article>;
 }
 
-function LinkGroup({ title, links, empty }: { title: string; links: Entry['links']['youtube']; empty?: string }) {
+/** Links of one kind, with a copy button for the kind that gets pasted elsewhere. */
+function LinkGroup({ title, links, empty, copyable }: { title: string; links: Link[]; empty?: string; copyable?: Link['kind'] }) {
   return <section className="link-group">
     <h4>{title}</h4>
-    {links.length === 0 ? <p className="muted">{empty}</p> : <ul>{links.map(link => <li key={link.url}><LabelledLink link={link} /></li>)}</ul>}
+    {links.length === 0 ? <p className="muted">{empty}</p> : <ul>{links.map(link => <li key={link.url}>
+      <LabelledLink link={link} />
+      {link.kind === copyable && <CopyButton value={link.url}>{({ copied, copy }) =>
+        <Button variant="subtle" size="compact-sm" onClick={copy} leftSection={copied ? <Check size={14} /> : <Copy size={14} />} aria-label={copied ? 'Copied' : `Copy link: ${link.label}`}>{copied ? 'Copied' : 'Copy link'}</Button>}
+      </CopyButton>}
+    </li>)}</ul>}
   </section>;
 }
 
 function PublicityItem({ item }: { item: Publicity }) {
   const over = item.max_characters !== null && item.characters > item.max_characters;
+  const posted = item.post_url !== null || item.post_date !== null;
   return <div className="publicity" data-platform={item.platform.toLowerCase()}>
     <div className="publicity-heading">
       <strong>{item.platform}</strong>
-      {item.post_url
+      {posted
         ? <span className="status status-label" data-status="ready">Posted{item.post_date && ` ${item.post_date}`}</span>
         : <span className="status status-label" data-status="missing">Not posted</span>}
     </div>
@@ -154,11 +166,35 @@ function PublicityItem({ item }: { item: Publicity }) {
             <Button variant="default" size="compact-sm" onClick={copy} leftSection={copied ? <Check size={14} /> : <Copy size={14} />}>{copied ? 'Copied' : 'Copy text'}</Button>}
           </CopyButton>
           {item.compose && <Button component="a" href={item.compose.url} target="_blank" rel="noopener noreferrer" variant="default" size="compact-sm">{item.compose.label}</Button>}
+          {item.paste_into && <CopyAndOpen text={item.text} target={item.paste_into} />}
           {item.post_url && <Button component="a" href={item.post_url.url} target="_blank" rel="noopener noreferrer" variant="subtle" size="compact-sm">View post</Button>}
         </Group>
       </>
       : <p className="muted">No draft yet, and no video ID to share.</p>}
   </div>;
+}
+
+/**
+ * For composers that cannot be prefilled (LinkedIn, a Discourse reply):
+ * copy the text, then open the page to paste it into. Opening waits for the
+ * copy, so a failed copy never leaves an empty composer looking ready.
+ */
+function CopyAndOpen({ text, target }: { text: string; target: Link }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const run = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setState('copied');
+      window.open(target.url, '_blank', 'noopener,noreferrer');
+    } catch {
+      setState('failed');
+    }
+  };
+  return <>
+    <Button variant="default" size="compact-sm" onClick={() => void run()} leftSection={<ClipboardCopy size={14} />} rightSection={<ExternalLink size={14} aria-hidden="true" />} data-kind={target.kind}>{target.label}</Button>
+    {state === 'copied' && <span className="muted" role="status">Copied. Paste it into the page that opened.</span>}
+    {state === 'failed' && <span className="status" data-status="error" role="alert">The browser refused to copy. Copy the text above by hand, then <a href={target.url} target="_blank" rel="noopener noreferrer">open the page</a>.</span>}
+  </>;
 }
 
 function PreviewModal({ base, preview, close }: { base: string; preview: { kind: string; label: string } | null; close: () => void }) {

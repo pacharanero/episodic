@@ -109,7 +109,7 @@ fn gui_serves_only_authenticated_read_only_workspace_data() {
             .status(),
         404
     );
-    assert_eq!(value["api_version"], 2);
+    assert_eq!(value["api_version"], 3);
     // A rebuild of the frontend while the server runs must not reach it: a
     // page newer than its server is what blanked the workbench.
     std::fs::write(assets.join("assets/app.js"), "console.log('rebuilt');").unwrap();
@@ -185,6 +185,11 @@ fn gui_serves_episode_images_and_previews_only_with_the_token() {
         [0xFF, 0xD8, 0xFF, 0xE0],
     )
     .unwrap();
+    std::fs::write(
+        episode.join(format!("{base}.srt")),
+        "1\n00:00:01,000 --> 00:00:04,000\nHello and welcome\n\n2\n00:01:23,500 --> 00:01:30,000\nA later thought\n",
+    )
+    .unwrap();
 
     let child = Command::new(cargo_bin!("eps"))
         .arg("--config")
@@ -242,12 +247,25 @@ fn gui_serves_episode_images_and_previews_only_with_the_token() {
     assert_eq!(preview["text"], "0:00 Introduction\n");
     assert_eq!(preview["truncated"], false);
 
+    let path = format!("api/episodes/{base}/transcript");
+    assert_eq!(get(&path, false).status(), 403);
+    let transcript: serde_json::Value = get(&path, true).json().unwrap();
+    assert_eq!(transcript["source"], format!("{base}.srt"));
+    assert_eq!(transcript["end"], 90);
+    assert_eq!(transcript["blocks"][1]["timestamp"], "1:23");
+    assert_eq!(transcript["blocks"][1]["text"], "A later thought");
+    assert_eq!(
+        transcript["blocks"][1]["watch"],
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=83s"
+    );
+
     for path in [
         format!("api/episodes/{base}/artefacts/credentials"),
         format!("api/episodes/{base}/frames/..%2F..%2F..%2Feps.toml"),
         format!("api/episodes/{base}/frames/%2E%2E"),
         "api/episodes/..%2F..%2Feps.toml/thumbnail".to_owned(),
         "api/episodes/2026.11.23-missing/thumbnail".to_owned(),
+        "api/episodes/2026.11.23-missing/transcript".to_owned(),
     ] {
         assert_eq!(get(&path, true).status(), 404, "{path}");
     }

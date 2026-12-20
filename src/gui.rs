@@ -6,11 +6,11 @@
 //! `episode inspect` and `episode links`.
 //!
 //! The only workspace files served are an episode's thumbnail, its frame
-//! candidates and a fixed set of text artefacts, each resolved by name inside
-//! one episode folder and refused if it resolves outside the episodes root.
-//! This is not a workspace file server.
+//! candidates, a fixed set of text artefacts and its captions read as a
+//! transcript, each resolved by name inside one episode folder and refused if
+//! it resolves outside the episodes root. This is not a workspace file server.
 
-use crate::{channel, episode, lifecycle, links, milestone};
+use crate::{channel, episode, lifecycle, links, milestone, transcript};
 use anyhow::{Context, Result, bail};
 use axum::{
     Json, Router,
@@ -37,13 +37,17 @@ use tokio::sync::Semaphore;
 const FRAME_LIMIT: usize = 48;
 const IMAGE_LIMIT: u64 = 16 * 1024 * 1024;
 const TEXT_LIMIT: u64 = 256 * 1024;
+/// Largest captions file the transcript view parses: hours of word-level cues.
+const TRANSCRIPT_LIMIT: u64 = 8 * 1024 * 1024;
+/// Seconds of speech per transcript paragraph, as in the prompt digest.
+const TRANSCRIPT_BLOCK_SECONDS: f64 = 30.0;
 /// Upper bound on the frontend loaded into memory at startup.
 const FRONTEND_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// The shape of `/api/workspace`. The page checks it, so a page from one
 /// build talking to a server from another says so instead of failing to
 /// render. Increase it whenever a field the page relies on changes.
-pub const API_VERSION: u32 = 2;
+pub const API_VERSION: u32 = 3;
 
 /// Text artefacts that can be previewed, by kind and file suffix.
 const PREVIEWS: &[(&str, &str)] = &[
@@ -104,6 +108,7 @@ fn router(state: Server) -> Router {
         .route("/api/episodes/{base}/thumbnail", get(thumbnail))
         .route("/api/episodes/{base}/frames/{name}", get(frame))
         .route("/api/episodes/{base}/artefacts/{kind}", get(preview))
+        .route("/api/episodes/{base}/transcript", get(transcript))
         .route("/", get(index))
         .route("/assets/{*path}", get(asset))
         .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
@@ -328,6 +333,59 @@ async fn preview(
             "truncated": bytes > TEXT_LIMIT,
             "text": String::from_utf8_lossy(&buffer),
         }))?;
+        Ok(("application/json", body))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct Transcript {
+    source: String,
+    /// When the last cue ends, in seconds and as shown.
+    end: u64,
+    end_timestamp: String,
+    blocks: Vec<TranscriptBlock>,
+}
+
+#[derive(Serialize)]
+struct TranscriptBlock {
+    start: f64,
+    timestamp: String,
+    text: String,
+    /// The video at this moment, once a video ID is recorded.
+    watch: Option<String>,
+}
+
+/// The captions as timestamped paragraphs, parsed by the engine rather than
+/// the page.
+async fn transcript(State(state): State<Server>, WebPath(base): WebPath<String>) -> Response {
+    serve_file(state, move |config| {
+        let folder = locate(config, &base)?;
+        let source = format!("{base}.srt");
+        let file = contained(&folder, &source)?;
+        if fs::metadata(&file)?.len() > TRANSCRIPT_LIMIT {
+            bail!("captions too large to show");
+        }
+        let cues = transcript::parse(&String::from_utf8_lossy(&fs::read(&file)?));
+        let fields = episode::inspect(&folder)
+            .map(|report| report.fields)
+            .unwrap_or_default();
+        let blocks = transcript::blocks(&cues, TRANSCRIPT_BLOCK_SECONDS)
+            .into_iter()
+            .map(|block| TranscriptBlock {
+                timestamp: transcript::format_timestamp(block.start),
+                watch: links::watch_at(&fields, block.start as u64),
+                start: block.start,
+                text: block.text,
+            })
+            .collect();
+        let end = transcript::end_seconds(&cues);
+        let body = serde_json::to_vec(&Transcript {
+            source,
+            end,
+            end_timestamp: transcript::format_timestamp(end as f64),
+            blocks,
+        })?;
         Ok(("application/json", body))
     })
     .await

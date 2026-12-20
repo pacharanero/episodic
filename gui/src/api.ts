@@ -35,7 +35,10 @@ export interface Publicity {
   max_characters: number | null;
   post_url: Link | null;
   post_date: string | null;
+  /** A composer prefilled with the text. */
   compose: Link | null;
+  /** Where to paste the text when no composer can be prefilled. */
+  paste_into: Link | null;
 }
 
 export interface Entry {
@@ -48,7 +51,7 @@ export interface Entry {
 }
 
 /** Must match `API_VERSION` in src/gui.rs. */
-export const API_VERSION = 2;
+export const API_VERSION = 3;
 
 export interface Workspace {
   api_version: number;
@@ -106,6 +109,19 @@ export async function loadPreview(base: string, kind: string, signal: AbortSigna
   const response = await authorised(`/api/episodes/${encodeURIComponent(base)}/artefacts/${encodeURIComponent(kind)}`, signal);
   if (!response.ok) throw new Error('This file could not be read. It may have moved since the last refresh.');
   return response.json() as Promise<Preview>;
+}
+
+export interface Transcript {
+  source: string;
+  end: number;
+  end_timestamp: string;
+  blocks: { start: number; timestamp: string; text: string; watch: string | null }[];
+}
+
+export async function loadTranscript(base: string, signal: AbortSignal): Promise<Transcript> {
+  const response = await authorised(`/api/episodes/${encodeURIComponent(base)}/transcript`, signal);
+  if (!response.ok) throw new Error('The captions could not be read. They may have moved since the last refresh.');
+  return response.json() as Promise<Transcript>;
 }
 
 export const thumbnailPath = (base: string) => `/api/episodes/${encodeURIComponent(base)}/thumbnail`;

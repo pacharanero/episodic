@@ -10,8 +10,9 @@
 //! than handed to a browser.
 
 use crate::channel::ChannelConfig;
-use crate::document::Document;
+use crate::document::{Document, SocialSection};
 use crate::episode::{EpisodeFields, EpisodeReport};
+use crate::skeleton;
 use anyhow::Result;
 use serde::Serialize;
 
@@ -35,9 +36,10 @@ pub struct Link {
     pub url: String,
 }
 
-/// One publicity platform from the episode record, with what a human needs to
-/// post by hand: the text, its length against the channel limit, and a
-/// composer link where the platform offers one.
+/// One publicity destination, a platform section in the episode record or a
+/// configured archive topic, with what a human needs to post by hand: the
+/// text, its length against the channel limit, and either a composer link
+/// that carries the text or a page to paste it into.
 #[derive(Debug, Serialize)]
 pub struct Publicity {
     pub platform: String,
@@ -49,7 +51,11 @@ pub struct Publicity {
     pub max_characters: Option<u32>,
     pub post_url: Option<Link>,
     pub post_date: Option<String>,
+    /// A composer prefilled with the text.
     pub compose: Option<Link>,
+    /// Where to paste the text when no composer can be prefilled: LinkedIn,
+    /// or a forum topic, since Discourse cannot prefill a reply.
+    pub paste_into: Option<Link>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -81,9 +87,10 @@ impl EpisodeLinks {
         if !self.publicity.is_empty() {
             lines.push("Publicity:".to_owned());
             for item in &self.publicity {
-                let posted = match &item.post_url {
-                    Some(link) => format!("posted {}", link.url),
-                    None => "not posted".to_owned(),
+                let posted = match (&item.post_url, &item.post_date) {
+                    (Some(link), _) => format!("posted {}", link.url),
+                    (None, Some(date)) => format!("posted {date}"),
+                    (None, None) => "not posted".to_owned(),
                 };
                 let length = match item.max_characters {
                     Some(limit) => format!("{}/{limit} characters", item.characters),
@@ -92,6 +99,9 @@ impl EpisodeLinks {
                 lines.push(format!("- {}: {posted}; {length}", item.platform));
                 if let Some(compose) = &item.compose {
                     lines.push(format!("  compose: {}", compose.url));
+                }
+                if let Some(target) = &item.paste_into {
+                    lines.push(format!("  copy the text, then open: {}", target.url));
                 }
             }
         }
@@ -131,45 +141,62 @@ pub fn for_episode(config: &ChannelConfig, report: &EpisodeReport) -> Result<Epi
         .collect();
 
     let document = Document::read(&report.metadata_path)?;
-    let publicity = document
+    let fallback = match (&watch, &report.fields.title) {
+        (Some(url), Some(title)) => Some(format!("{title}\n\n{url}")),
+        _ => None,
+    };
+    let archives = config
+        .archive
+        .iter()
+        .map(|(name, target)| (skeleton::archive_heading(name), target))
+        .collect::<Vec<_>>();
+    let is_archive = |platform: &str| {
+        archives
+            .iter()
+            .any(|(heading, _)| heading.eq_ignore_ascii_case(platform))
+    };
+
+    let mut publicity = document
         .social_sections()
         .into_iter()
+        .filter(|section| !is_archive(&section.platform))
         .map(|section| {
-            let (text, text_source) = match (section.draft, &watch, &report.fields.title) {
-                (Some(draft), _, _) => (Some(draft), Some("draft")),
-                (None, Some(url), Some(title)) => {
-                    (Some(format!("{title}\n\n{url}")), Some("title_and_link"))
-                }
-                _ => (None, None),
-            };
             let task = format!("{}-draft", section.platform.to_ascii_lowercase());
             let max_characters = config
                 .metadata
                 .as_ref()
                 .and_then(|policy| policy.social.get(&task))
                 .and_then(|limits| limits.max_characters);
-            let compose = text
-                .as_deref()
-                .and_then(|text| compose_url(&section.platform, text))
-                .map(|url| Link {
-                    kind: LinkKind::Compose,
-                    label: format!("Compose on {}", section.platform),
-                    url,
-                });
-            Publicity {
-                characters: text.as_deref().map_or(0, |text| text.chars().count()),
-                post_url: section.post_url.as_deref().and_then(|url| {
-                    link(LinkKind::Post, format!("{} post", section.platform), url)
-                }),
-                platform: section.platform,
-                text,
-                text_source,
-                max_characters,
-                post_date: section.post_date,
-                compose,
-            }
+            let paste_into = paste_target(&section.platform);
+            publicity_item(section, fallback.as_deref(), max_characters, paste_into)
         })
-        .collect();
+        .collect::<Vec<_>>();
+
+    // Archive topics come from configuration, so they are offered even for a
+    // record written before the archive existed.
+    for (heading, target) in archives {
+        let Some(topic) = target
+            .topic_url
+            .as_deref()
+            .and_then(|url| link(LinkKind::Destination, "Copy and open topic".to_owned(), url))
+        else {
+            continue;
+        };
+        let section = document
+            .publicity_section(&heading)
+            .unwrap_or(SocialSection {
+                platform: heading,
+                post_url: None,
+                post_date: None,
+                draft: None,
+            });
+        publicity.push(publicity_item(
+            section,
+            fallback.as_deref(),
+            None,
+            Some(topic),
+        ));
+    }
 
     Ok(EpisodeLinks {
         youtube,
@@ -253,20 +280,74 @@ fn link(kind: LinkKind, label: String, url: &str) -> Option<Link> {
     })
 }
 
+/// The draft, or the title and watch link when there is none, with the ways
+/// to post it. Paste targets are offered only when there is text to paste.
+fn publicity_item(
+    section: SocialSection,
+    fallback: Option<&str>,
+    max_characters: Option<u32>,
+    paste_into: Option<Link>,
+) -> Publicity {
+    let (text, text_source) = match (section.draft, fallback) {
+        (Some(draft), _) => (Some(draft), Some("draft")),
+        (None, Some(fallback)) => (Some(fallback.to_owned()), Some("title_and_link")),
+        (None, None) => (None, None),
+    };
+    let compose = text
+        .as_deref()
+        .and_then(|text| compose_url(&section.platform, text))
+        .map(|url| Link {
+            kind: LinkKind::Compose,
+            label: format!("Compose on {}", section.platform),
+            url,
+        });
+    Publicity {
+        characters: text.as_deref().map_or(0, |text| text.chars().count()),
+        post_url: section
+            .post_url
+            .as_deref()
+            .and_then(|url| link(LinkKind::Post, format!("{} post", section.platform), url)),
+        paste_into: paste_into.filter(|_| text.is_some()),
+        platform: section.platform,
+        text,
+        text_source,
+        max_characters,
+        post_date: section.post_date,
+        compose,
+    }
+}
+
+/// The watch URL at a moment in the video, for transcript timestamps.
+pub fn watch_at(fields: &EpisodeFields, seconds: u64) -> Option<String> {
+    let id = fields.video_id.as_deref().filter(|id| is_video_id(id))?;
+    Some(format!("https://www.youtube.com/watch?v={id}&t={seconds}s"))
+}
+
 /// Composer URLs for platforms that accept prefilled text. Platforms without
-/// one (Mastodon needs an instance, forums need a topic) get the text to
-/// copy instead.
+/// one (Mastodon needs an instance, LinkedIn documents no text parameter,
+/// forums need a topic) get the text to copy instead.
 fn compose_url(platform: &str, text: &str) -> Option<String> {
     let encoded = percent_encode(text);
     match platform.to_ascii_lowercase().as_str() {
         "bluesky" => Some(format!("https://bsky.app/intent/compose?text={encoded}")),
-        "linkedin" => Some(format!(
-            "https://www.linkedin.com/feed/?shareActive=true&text={encoded}"
-        )),
         "x" | "twitter" => Some(format!("https://x.com/intent/post?text={encoded}")),
         "threads" => Some(format!(
             "https://www.threads.net/intent/post?text={encoded}"
         )),
+        _ => None,
+    }
+}
+
+/// Where to paste a draft for a platform whose composer cannot be prefilled.
+/// LinkedIn's `shareActive` opens its post box; if LinkedIn drops the
+/// undocumented parameter, the link still lands on the feed.
+fn paste_target(platform: &str) -> Option<Link> {
+    match platform.to_ascii_lowercase().as_str() {
+        "linkedin" => Some(Link {
+            kind: LinkKind::Compose,
+            label: "Copy and open LinkedIn".to_owned(),
+            url: "https://www.linkedin.com/feed/?shareActive=true".to_owned(),
+        }),
         _ => None,
     }
 }
@@ -370,7 +451,99 @@ mod tests {
             "https://bsky.app/intent/compose?text=A%20%26%20B%20%23tag%0Ahttps%3A%2F%2Fx.y%2F%3Fa%3D1"
         );
         assert_eq!(compose_url("Mastodon", "text"), None);
+        assert_eq!(compose_url("LinkedIn", "text"), None);
         assert_eq!(percent_encode("é"), "%C3%A9");
+    }
+
+    #[test]
+    fn transcript_timestamps_link_into_the_video_only_with_a_valid_id() {
+        let mut fields = EpisodeFields::default();
+        assert_eq!(watch_at(&fields, 83), None);
+        fields.video_id = Some("../secrets".into());
+        assert_eq!(watch_at(&fields, 83), None);
+        fields.video_id = Some("dQw4w9WgXcQ".into());
+        assert_eq!(
+            watch_at(&fields, 83).as_deref(),
+            Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=83s")
+        );
+    }
+
+    #[test]
+    fn publicity_offers_a_composer_or_a_page_to_paste_into() {
+        let temp = tempfile::tempdir().unwrap();
+        let config_path = temp.path().join("eps.toml");
+        std::fs::write(
+            &config_path,
+            "[channel]\nid='fixture'\nname='Fixture'\ntimezone='Europe/London'\n\n[archive.forum]\ntopic_url='https://forum.invalid/t/archive/1'\n",
+        )
+        .unwrap();
+        let base = "2026.11.23-fixture";
+        let folder = temp.path().join("episodes/published").join(base);
+        std::fs::create_dir_all(&folder).unwrap();
+        let record = folder.join(format!("{base}.episode-data.md"));
+        let social = "## Social Media & Publicity\n\n### Bluesky\n\n- **Post URL**: [To be added]\n\n### LinkedIn\n\n- **Post URL**: [To be added]\n\n#### Draft\n\n```text\nA LinkedIn draft.\n```\n\n### Forum Archive\n\n- **Archive post URL**: https://forum.invalid/t/archive/1\n- **Posted**: 2026-11-24T10:00:00Z\n";
+        std::fs::write(
+            &record,
+            format!("- **Title**: Fixture\n- **Video ID**: dQw4w9WgXcQ\n\n{social}"),
+        )
+        .unwrap();
+        let config = crate::channel::load(&config_path).unwrap();
+        let links = for_episode(&config, &crate::episode::inspect(&folder).unwrap()).unwrap();
+
+        let [bluesky, linkedin, archive] = links.publicity.as_slice() else {
+            panic!("expected three destinations, got {:?}", links.publicity);
+        };
+        assert!(
+            bluesky
+                .compose
+                .as_ref()
+                .unwrap()
+                .url
+                .starts_with("https://bsky.app/intent/compose?text=Fixture")
+        );
+        assert!(bluesky.paste_into.is_none());
+        assert_eq!(linkedin.text.as_deref(), Some("A LinkedIn draft."));
+        assert!(linkedin.compose.is_none());
+        assert_eq!(
+            linkedin.paste_into.as_ref().unwrap().url,
+            "https://www.linkedin.com/feed/?shareActive=true"
+        );
+        assert_eq!(archive.platform, "Forum Archive");
+        assert_eq!(archive.text_source, Some("title_and_link"));
+        assert_eq!(archive.post_date.as_deref(), Some("2026-11-24T10:00:00Z"));
+        assert!(archive.compose.is_none());
+        assert_eq!(
+            archive.paste_into.as_ref().unwrap().url,
+            "https://forum.invalid/t/archive/1"
+        );
+        assert!(
+            links
+                .as_text()
+                .contains("copy the text, then open: https://forum.invalid/t/archive/1")
+        );
+
+        // An archive draft is used, and the section is not listed twice.
+        std::fs::write(
+            &record,
+            format!(
+                "- **Title**: Fixture\n\n{social}\n#### Draft\n\n```text\nArchive entry.\n```\n"
+            ),
+        )
+        .unwrap();
+        let links = for_episode(&config, &crate::episode::inspect(&folder).unwrap()).unwrap();
+        let archive = links
+            .publicity
+            .iter()
+            .filter(|item| item.platform == "Forum Archive")
+            .collect::<Vec<_>>();
+        assert_eq!(archive.len(), 1);
+        assert_eq!(archive[0].text.as_deref(), Some("Archive entry."));
+        // Without a video ID or draft there is nothing to post, so no links.
+        let bluesky = &links.publicity[0];
+        assert_eq!(
+            (bluesky.text.as_deref(), bluesky.compose.is_none()),
+            (None, true)
+        );
     }
 
     #[test]

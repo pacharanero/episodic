@@ -287,7 +287,7 @@ fn episode_data(
         out.push_str(&format!("#### Draft\n\n```text\n{PLACEHOLDER}\n```\n\n"));
     }
     for (name, archive) in &config.archive {
-        out.push_str(&format!("### {} Archive\n\n", title_case(name)));
+        out.push_str(&format!("### {}\n\n", archive_heading(name)));
         out.push_str(&format!(
             "- **Archive post URL**: {}\n",
             archive.topic_url.as_deref().unwrap_or(PLACEHOLDER)
@@ -310,6 +310,11 @@ fn some_or<'a>(value: &'a str, fallback: &'a str) -> &'a str {
     } else {
         value
     }
+}
+
+/// The record heading for an `[archive.<name>]` destination.
+pub(crate) fn archive_heading(name: &str) -> String {
+    format!("{} Archive", title_case(name))
 }
 
 fn title_case(value: &str) -> String {

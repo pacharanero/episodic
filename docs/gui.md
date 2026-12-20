@@ -3,8 +3,12 @@
 The development preview shows every episode on a lifecycle board and lets you inspect each one. It cannot edit files, move episodes, generate metadata or publish anything yet.
 
 - **Board**: one column per stage. Each card shows the thumbnail (once `<base>.thumbnail.png` exists), a strip of milestone marks, the next action, and YouTube and YouTube Studio buttons once a video ID is recorded. The header has the same two buttons for the channel when `[youtube] channel_id` is set.
-- **Episode**: milestones with their detail, the thumbnail and frame candidates (select one to enlarge), artefacts with text previews, inspection findings, and a links panel with YouTube, recording and channel-destination links.
-- **Publicity**: each platform section in the episode record, with its draft (or the title and watch link when there is no draft), a character count against `[metadata.social.<platform>-draft] max_characters`, a copy button, and a compose button for Bluesky, LinkedIn, X and Threads. Compose opens the platform's own composer; nothing is posted from the workbench.
+- **Episode**: milestones with their detail, the thumbnail and frame candidates (select one to enlarge), artefacts with text previews, the transcript, inspection findings, and a links panel with YouTube (including a copy button for the watch link), recording and channel-destination links.
+- **Transcript**: once `<base>.srt` exists, **Show transcript** reads it as passages of about 30 seconds. Each timestamp opens the video at that moment once a video ID is recorded. You can search the passages and copy the whole transcript.
+- **Publicity**: each platform section in the episode record, plus each `[archive.<name>]` topic, with its draft (or the title and watch link when there is no draft), a character count against `[metadata.social.<platform>-draft] max_characters`, and a copy button.
+  - Bluesky, X and Threads get a compose button that opens the platform's own composer with the text filled in.
+  - LinkedIn has no documented way to fill in a post, and Discourse can't pre-fill a reply. They get **Copy and open** instead: it copies the text, then opens LinkedIn's post box or the archive topic for you to paste.
+  - Nothing is posted from the workbench.
 - **Milestones** are derived from the files on every read. Filled squares are present, hollow are not started, a half-filled square is possibly stale (older than its input), a red circle is failing, and a dashed square is not applicable (for example media removed after publication). Hover a mark for its label, or open the episode for the full list. The same list appears in `eps episode inspect`.
 
 The page checks every five seconds whether any episode file changed and reloads when one has, so work done in the terminal appears without pressing Refresh.

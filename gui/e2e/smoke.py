@@ -58,6 +58,10 @@ max_characters = 300
             draft.write_text("A synthetic conversation about careful review. #synthetic\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\n")
             eps("episode", "set-draft", str(folder), "Bluesky", "--from-file", str(draft))
             draft.unlink()
+            (folder / f"{folder.name}.srt").write_text(
+                "1\n00:00:00,000 --> 00:00:04,000\nWelcome to a synthetic discussion about careful review.\n\n"
+                "2\n00:00:45,000 --> 00:00:50,000\nInteroperable records still need careful human review.\n\n"
+                "3\n00:01:30,000 --> 00:01:33,000\nThanks for listening.\n")
         if stage != "in-planning":
             base = folder.name
             image(folder / f"{base}.thumbnail.png", "1280x720", "#09695d-#1f2933")
@@ -79,7 +83,10 @@ max_characters = 300
                 return json.load(response)["fingerprint"]
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path="/usr/bin/chromium", args=["--no-sandbox"])
-            context = browser.new_context(reduced_motion="reduce")
+            context = browser.new_context(reduced_motion="reduce", permissions=["clipboard-read", "clipboard-write"])
+            # Copy-and-open targets are external; answer them locally.
+            context.route("https://forum.invalid/**", lambda route: route.fulfill(content_type="text/html", body="<title>Archive topic</title>"))
+            context.route("https://www.linkedin.com/**", lambda route: route.fulfill(content_type="text/html", body="<title>LinkedIn</title>"))
             page = context.new_page()
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -102,7 +109,7 @@ max_characters = 300
                         return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
                     }).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
                     const failures = [];
-                    for (const node of document.querySelectorAll('.stage h3, .status, .muted, .brand, footer, input')) {
+                    for (const node of document.querySelectorAll('.stage h3, .status, .muted, .brand, footer, input, .timestamp, mark')) {
                         const style = getComputedStyle(node);
                         let background = style.backgroundColor;
                         let parent = node.parentElement;
@@ -155,8 +162,40 @@ max_characters = 300
             compose = page.get_by_role("link", name="Compose on Bluesky")
             assert compose.get_attribute("href").startswith("https://bsky.app/intent/compose?text=A%20synthetic%20conversation")
             page.get_by_text("/ 300 characters", exact=False).wait_for()
+            assert page.get_by_role("link", name="Compose on LinkedIn").count() == 0, "LinkedIn has no documented prefill"
             assert_colour_contrast()
             page.screenshot(path=str(CAPTURES / "episode.png"), full_page=True)
+
+            def clipboard():
+                page.bring_to_front()
+                return page.evaluate("() => navigator.clipboard.readText()")
+
+            # Copy and open: the text reaches the clipboard before the page opens.
+            for button, opened in [("Copy and open topic", "https://forum.invalid/t/archive/1"),
+                                   ("Copy and open LinkedIn", "https://www.linkedin.com/feed/?shareActive=true")]:
+                with context.expect_page() as popup:
+                    page.get_by_role("button", name=button).click()
+                popup.value.wait_for_load_state()
+                assert popup.value.url == opened, popup.value.url
+                popup.value.close()
+                assert clipboard() == "Synthetic published discussion\n\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            page.get_by_text("Copied. Paste it into the page that opened.").first.wait_for()
+            page.get_by_role("button", name="Copy link: Watch on YouTube").click()
+            assert clipboard() == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+
+            # The transcript loads on request, links into the video and filters.
+            page.get_by_role("button", name="Show transcript").click()
+            passages = page.get_by_role("list", name="Transcript passages")
+            passages.locator("li").nth(2).wait_for()
+            assert passages.get_by_role("link", name="Watch from 0:45 on YouTube").get_attribute("href") == "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=45s"
+            page.get_by_text("3 passages, ending at 1:33", exact=False).wait_for()
+            page.get_by_role("textbox", name="Find in transcript").fill("CAREFUL")
+            page.get_by_text("2 of 3 passages match", exact=False).wait_for()
+            assert passages.locator("mark").count() == 2
+            assert_colour_contrast()
+            passages.scroll_into_view_if_needed()
+            page.screenshot(path=str(CAPTURES / "transcript.png"))
+            page.get_by_role("button", name="Hide transcript").click()
             page.set_viewport_size({"width": 390, "height": 844})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "episode overflows on a phone"
             page.screenshot(path=str(CAPTURES / "episode-phone.png"), full_page=True)
@@ -184,7 +223,7 @@ max_characters = 300
             page.get_by_role("alert").wait_for()
             page.screenshot(path=str(CAPTURES / "error.png"), full_page=True)
             page.unroute("**/api/workspace")
-            page.route("**/api/workspace", lambda route: route.fulfill(content_type="application/json", body=json.dumps({"api_version": 2, "channel": {"name": "Empty channel", "id": "empty"}, "channel_links": [], "models": [], "episodes": [], "stages": [], "fingerprint": current_fingerprint()})))
+            page.route("**/api/workspace", lambda route: route.fulfill(content_type="application/json", body=json.dumps({"api_version": 3, "channel": {"name": "Empty channel", "id": "empty"}, "channel_links": [], "models": [], "episodes": [], "stages": [], "fingerprint": current_fingerprint()})))
             page.get_by_role("button", name="Refresh", exact=True).click()
             page.get_by_text("No episode folders found.", exact=False).wait_for()
             page.screenshot(path=str(CAPTURES / "empty.png"), full_page=True)
@@ -196,7 +235,7 @@ max_characters = 300
             page.get_by_text("come from different builds", exact=False).wait_for()
             # Any render failure lands on the error boundary, with a way out.
             page.unroute("**/api/workspace")
-            broken = {"api_version": 2, "channel": {"name": "Broken", "id": "b"}, "channel_links": [], "models": [], "stages": ["in-planning"], "fingerprint": current_fingerprint(),
+            broken = {"api_version": 3, "channel": {"name": "Broken", "id": "b"}, "channel_links": [], "models": [], "stages": ["in-planning"], "fingerprint": current_fingerprint(),
                       "episodes": [{"entry": {"base": "2026.01.01-x", "path": "/x", "stage": "in-planning", "date": "2026-01-01"}, "report": None, "error": None, "frames": [], "thumbnail": None}]}
             page.route("**/api/workspace", lambda route: route.fulfill(content_type="application/json", body=json.dumps(broken)))
             page.get_by_role("button", name="Refresh", exact=True).click()
