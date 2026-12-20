@@ -120,6 +120,7 @@ impl Document {
         value: &str,
         force: bool,
     ) -> Result<Option<Change>> {
+        check_single_line(label, value)?;
         let index = self.locate_field(label, section)?;
         let (value_start, current) = field_value(&self.lines[index].text)
             .expect("locate_field only returns lines that parse as fields");
@@ -882,6 +883,16 @@ impl Document {
     }
 }
 
+/// A field value stays on its own line. A line break would end the field
+/// early and could forge the field after it, and other control characters
+/// have no place in a record.
+pub fn check_single_line(label: &str, value: &str) -> Result<()> {
+    if value.chars().any(char::is_control) {
+        bail!("{label} must be one line of text, without line breaks or control characters");
+    }
+    Ok(())
+}
+
 /// An unset field: empty, or a `[To be added]` style placeholder.
 pub fn is_placeholder(value: &str) -> bool {
     let value = value.trim();
@@ -1009,6 +1020,24 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn refuses_a_value_that_would_leave_its_line() {
+        let mut doc = document(CANONICAL);
+        for value in ["Real\n- **Video ID**: forged", "Real\rvalue", "tab\there"] {
+            let error = doc
+                .set_field("Title", None, value, true)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("one line"), "unexpected error: {error}");
+            let error = doc
+                .set_or_add_field("Not Yet Recorded", "Episode Details", value, true)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("one line"), "unexpected error: {error}");
+        }
+        assert_eq!(doc.render(), CANONICAL);
     }
 
     #[test]

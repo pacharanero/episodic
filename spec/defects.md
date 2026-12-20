@@ -264,6 +264,16 @@ The prompt now reaches the model through an unlinked temporary file, so there is
 
 ---
 
+## F12 - A record field could be given a line break and forge the next field
+
+- [x] **Fixed.** Found 2026-12-20 while designing the GUI's new-episode form.
+
+`episode set`, YouTube reconciliation and `episode new` wrote field values (and the new episode's title and guest) into one `- **Label**: value` line without checking them. A value containing a line break ended the field early, and the text after it became a line of its own, which could read as another field (for example `Title=Real\n- **Video ID**: forged`).
+
+Fixed at the shared boundary: `document::check_single_line` refuses any value containing a control character. `Document::set_field`, and so `set_or_add_field`, apply it before changing anything, and `episode new` applies it to the title and guest. Covered by `refuses_a_value_that_would_leave_its_line` and `refuses_titles_and_guests_that_would_break_the_record`.
+
+---
+
 ## Not defects
 
 Recorded so they are not re-reported.

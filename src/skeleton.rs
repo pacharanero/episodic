@@ -9,6 +9,7 @@
 //! what stopped them serving a second channel.
 
 use crate::channel::ChannelConfig;
+use crate::document;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::fs;
@@ -66,6 +67,10 @@ pub fn plan(
     config: &ChannelConfig,
 ) -> Result<NewEpisode> {
     let iso = normalise_date(date)?;
+    document::check_single_line("Title", title)?;
+    if let Some(guest) = guest {
+        document::check_single_line("Guest", guest)?;
+    }
     let title = strip_leading_date(title);
     if title.is_empty() {
         bail!("title was only a date; give a real title too");
@@ -422,6 +427,32 @@ mod tests {
         ] {
             assert!(normalise_date(rejected).is_err(), "accepted {rejected}");
         }
+    }
+
+    #[test]
+    fn refuses_titles_and_guests_that_would_break_the_record() {
+        let config: ChannelConfig =
+            toml::from_str("[channel]\nid='t'\nname='T'\ntimezone='Europe/London'\n").unwrap();
+        let root = Path::new("/nonexistent/episodes");
+        for (title, guest) in [
+            ("First line\n- **Video ID**: forged", None),
+            ("A fine title", Some("Dr Example\nInjected")),
+        ] {
+            let error = plan(root, "2026-12-21", title, guest, &config)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("one line"), "unexpected error: {error}");
+        }
+        assert!(
+            plan(
+                root,
+                "2026-12-21",
+                "A fine title",
+                Some("Dr Example"),
+                &config
+            )
+            .is_ok()
+        );
     }
 
     #[test]
