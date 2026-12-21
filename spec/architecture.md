@@ -80,6 +80,7 @@ Adapters must expose the command and version used, redact secrets, and return us
 ## Safety Model
 
 - Read-only commands never mutate local or remote state.
+- The registry gives every command a safety class. A command without one is treated as destructive, never as read-only, and a test fails until it is classified, because the GUI and MCP surfaces run read-only commands without asking.
 - Every local mutation supports `--dry-run` and emits the complete proposed plan.
 - Remote writes and destructive local actions additionally require `--apply`.
 - Upload defaults to unlisted. Making a video public is a distinct command.

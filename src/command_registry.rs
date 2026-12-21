@@ -635,31 +635,74 @@ fn template_value(schema: &Value, name: &str) -> Value {
     }
 }
 
+/// Every command's safety class. A command missing here is treated as
+/// destructive until it is classified, never as read-only: the GUI and MCP
+/// surfaces run read-only commands without asking.
 fn safety(path: &[String]) -> Safety {
-    match path
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        [
-            "youtube",
-            "upload" | "captions" | "thumbnail" | "description" | "playlist" | "publish",
-        ] => Safety::RemoteWrite,
-        ["cleanup", "apply"] => Safety::DestructiveLocal,
-        ["audio", "process"]
-        | ["transcript", "extract" | "transcribe"]
-        | ["thumbnail", "frames" | "compose"]
-        | [
-            "metadata",
-            "chapters" | "tags" | "quote" | "description" | "social" | "archive",
-        ]
-        | [
-            "episode",
-            "set" | "set-draft" | "set-tags" | "mark-playlist" | "mark-posted" | "add-platform"
-            | "new" | "promote",
-        ]
-        | ["completions", _] => Safety::LocalWrite,
-        _ => Safety::ReadOnly,
+    classified(path).unwrap_or(Safety::DestructiveLocal)
+}
+
+fn classified(path: &[String]) -> Option<Safety> {
+    Some(
+        match path
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            [
+                "youtube",
+                "upload" | "captions" | "thumbnail" | "description" | "playlist" | "publish",
+            ] => Safety::RemoteWrite,
+            ["cleanup", "apply"] => Safety::DestructiveLocal,
+            ["audio", "process"]
+            | ["transcript", "extract" | "transcribe"]
+            | ["thumbnail", "frames" | "compose"]
+            | [
+                "metadata",
+                "chapters" | "tags" | "quote" | "description" | "social" | "archive",
+            ]
+            | [
+                "episode",
+                "set" | "set-draft" | "set-tags" | "mark-playlist" | "mark-posted" | "add-platform"
+                | "new" | "promote",
+            ]
+            | ["completions", _] => Safety::LocalWrite,
+            ["audio", "analyse"]
+            | ["channel", "list" | "show" | "validate"]
+            | ["cleanup", "plan"]
+            | ["commands" | "doctor" | "version"]
+            | ["episode", "inspect" | "links" | "list" | "validate"]
+            | ["metadata", "check"]
+            | ["storage", "audit"]
+            | ["youtube", "plan-upload" | "verify"] => Safety::ReadOnly,
+            _ => return None,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn every_command_has_a_safety_class() {
+        let registry = Registry::from_clap(&crate::cli::Cli::command());
+        let unclassified = registry
+            .commands()
+            .iter()
+            .filter(|command| classified(&command.path).is_none())
+            .map(|command| command.id.as_str())
+            .collect::<Vec<_>>();
+        assert!(unclassified.is_empty(), "unclassified: {unclassified:?}");
+        assert!(matches!(
+            safety(&["episode".to_owned(), "promote".to_owned()]),
+            Safety::LocalWrite
+        ));
+        assert!(matches!(
+            safety(&["episode".to_owned(), "unheard-of".to_owned()]),
+            Safety::DestructiveLocal
+        ));
     }
 }
