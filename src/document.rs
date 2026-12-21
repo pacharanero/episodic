@@ -169,22 +169,20 @@ impl Document {
             Ok(change) => Ok(change),
             Err(error) if error.to_string().starts_with("no '") => {
                 let heading = self.locate_heading(section, None)?;
-                let mut index = self
-                    .lines
-                    .iter()
-                    .enumerate()
-                    .skip(heading + 1)
-                    .find_map(|(index, line)| parse_heading(&line.text).map(|_| index))
+                // The next heading outside a fence: a hashtag line in a draft
+                // is not one.
+                let info = self.structure();
+                let mut index = (heading + 1..self.lines.len())
+                    .find(|index| info[*index].heading.is_some())
                     .unwrap_or(self.lines.len());
                 while index > heading + 1 && self.lines[index - 1].text.trim().is_empty() {
                     index -= 1;
                 }
-                let terminator = self
-                    .lines
-                    .iter()
-                    .find(|line| !line.terminator.is_empty())
-                    .map(|line| line.terminator.clone())
-                    .unwrap_or_else(|| "\n".to_owned());
+                let terminator = self.terminator();
+                // A last line without a newline would run into the field.
+                if self.lines[index - 1].terminator.is_empty() {
+                    self.lines[index - 1].terminator = terminator.clone();
+                }
                 self.lines.insert(
                     index,
                     Line {
@@ -1056,6 +1054,43 @@ pub fn check_block(label: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The current time as an RFC 3339 UTC timestamp, the form records use for
+/// when something happened, such as `2026-04-27T12:45:22Z`.
+pub fn utc_now() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default();
+    utc_timestamp(seconds)
+}
+
+fn utc_timestamp(seconds: u64) -> String {
+    // Days from the civil epoch, by Howard Hinnant's algorithm.
+    let days = (seconds / 86_400) as i64;
+    let time = seconds % 86_400;
+    let era_days = days + 719_468;
+    let era = era_days.div_euclid(146_097);
+    let day_of_era = era_days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        time / 3600,
+        (time % 3600) / 60,
+        time % 60
+    )
+}
+
 /// An unset field: empty, or a `[To be added]` style placeholder.
 pub fn is_placeholder(value: &str) -> bool {
     let value = value.trim();
@@ -1679,6 +1714,39 @@ Human notes.
         }
         assert!(checked > 0, "no episode documents found");
         eprintln!("round-tripped {checked} real documents");
+    }
+
+    #[test]
+    fn a_missing_field_is_added_outside_a_fenced_draft() {
+        // A hashtag line inside the draft is not the section's end, and a
+        // record without a final newline does not run into the new field.
+        let source = "## Social Media & Publicity\n\n### Bluesky\n- **Post URL**: [To be added]\n```text\nA post.\n#DigitalHealth #NHS\n```";
+        let mut doc = document(source);
+        doc.set_or_add_field("Post Date", "Bluesky", "2026-12-21", false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            doc.render(),
+            "## Social Media & Publicity\n\n### Bluesky\n- **Post URL**: [To be added]\n```text\nA post.\n#DigitalHealth #NHS\n```\n- **Post Date**: 2026-12-21\n"
+        );
+        assert_eq!(
+            doc.publicity_section("Bluesky")
+                .unwrap()
+                .post_date
+                .as_deref(),
+            Some("2026-12-21")
+        );
+    }
+
+    #[test]
+    fn timestamps_are_rfc_3339_in_utc() {
+        assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00Z");
+        // Leap days, and the last second of a year.
+        assert_eq!(utc_timestamp(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc_timestamp(1_798_761_599), "2026-12-31T23:59:59Z");
+        assert_eq!(utc_timestamp(1_777_293_922), "2026-04-27T12:45:22Z");
+        let now = utc_now();
+        assert_eq!((now.len(), &now[10..11], &now[19..]), (20, "T", "Z"));
     }
 
     #[test]

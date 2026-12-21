@@ -2012,6 +2012,109 @@ fn the_archive_post_is_built_from_the_record_into_its_section() {
 }
 
 #[test]
+fn a_post_is_recorded_with_its_url_and_date() {
+    let workspace = Workspace::new();
+    workspace
+        .eps(&["episode", "new", "2026-12-21", "Posting fixture"])
+        .unwrap();
+    let episode = workspace
+        .root
+        .join("episodes/in-planning/2026.12.21-posting-fixture");
+    let record = episode.join("2026.12.21-posting-fixture.episode-data.md");
+    let path = episode.to_str().unwrap();
+    let mark = |arguments: &[&str]| {
+        let mut all = vec!["--format", "json", "episode", "mark-posted", path];
+        all.extend_from_slice(arguments);
+        workspace.run(&all)
+    };
+    let x = "https://x.com/fixture/status/1";
+
+    let before = fs::read_to_string(&record).unwrap();
+    let planned = mark(&["X", x, "--date", "2026-12-21T10:00:00Z", "--dry-run"]);
+    assert!(planned.status.success());
+    let report: Value = serde_json::from_slice(&planned.stdout).unwrap();
+    assert_eq!(report["applied"], false);
+    assert_eq!(report["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(fs::read_to_string(&record).unwrap(), before);
+
+    assert!(
+        mark(&["X", x, "--date", "2026-12-21T10:00:00Z"])
+            .status
+            .success()
+    );
+    let after = fs::read_to_string(&record).unwrap();
+    assert!(
+        after.contains(&format!(
+            "### X\n\n- **Post URL**: {x}\n- **Post Date**: 2026-12-21T10:00:00Z\n"
+        )),
+        "{after}"
+    );
+
+    // The same post again changes nothing, whatever the time; another post,
+    // or anything but one https address, is refused.
+    let again: Value = serde_json::from_slice(&mark(&["x", x]).stdout).unwrap();
+    assert_eq!(again["changes"], serde_json::json!([]));
+    let other = mark(&["X", "https://x.com/fixture/status/2"]);
+    assert!(!other.status.success());
+    assert!(String::from_utf8_lossy(&other.stderr).contains("X already records the post"));
+    for refused in [
+        "http://x.com/fixture/status/1",
+        "https://x.com/a b",
+        "javascript:alert(1)",
+    ] {
+        assert!(
+            !mark(&["X", refused]).status.success(),
+            "accepted {refused}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&record).unwrap(), after);
+
+    // New records name the archive topic where the post goes; the post
+    // replaces it. A platform the record lacks gains a section.
+    let forum = "https://forum.invalid/archive/7";
+    let threads = "https://www.threads.net/@fixture/post/1";
+    assert!(mark(&["forum", forum]).status.success());
+    assert!(
+        mark(&["Threads", threads, "--date", "2026-12-21"])
+            .status
+            .success()
+    );
+    let after = fs::read_to_string(&record).unwrap();
+    assert!(
+        after.contains(&format!(
+            "### Forum Archive\n\n- **Archive post URL**: {forum}\n- **Posted**: 20"
+        )),
+        "{after}"
+    );
+    let section = after
+        .find(&format!(
+            "### Threads\n\n- **Post URL**: {threads}\n- **Post Date**: 2026-12-21\n"
+        ))
+        .unwrap();
+    assert!(section < after.find("## Manual YouTube Studio Steps").unwrap());
+
+    let links: Value = serde_json::from_slice(
+        &workspace
+            .eps(&["--format", "json", "episode", "links", path])
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let posted = |platform: &str| {
+        links["publicity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["platform"] == platform)
+            .unwrap()["post_url"]["url"]
+            .clone()
+    };
+    assert_eq!(posted("X"), x);
+    assert_eq!(posted("Forum Archive"), forum);
+    assert_eq!(posted("Threads"), threads);
+}
+
+#[test]
 fn an_empty_model_response_is_a_failure_not_an_artefact() {
     let (workspace, transcript) = metadata_workspace("exit 0");
     let output = workspace.root.join("chapters.txt");

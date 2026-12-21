@@ -481,7 +481,10 @@ fn percent_encode(text: &str) -> String {
     encoded
 }
 
-fn is_safe_url(url: &str) -> bool {
+/// An `https` URL with a host, of bounded length, without whitespace or
+/// control characters: the only kind handed to a browser or recorded as a
+/// post.
+pub fn is_safe_url(url: &str) -> bool {
     url.len() <= 2048
         && url
             .strip_prefix("https://")

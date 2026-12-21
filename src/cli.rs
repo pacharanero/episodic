@@ -448,6 +448,8 @@ pub(crate) enum EpisodeCommand {
     SetTags(SetTagsArgs),
     /// Record that one playlist was successfully added.
     MarkPlaylist(MarkPlaylistArgs),
+    /// Record a post published by hand: its URL, and when.
+    MarkPosted(MarkPostedArgs),
     /// Add a missing social platform section.
     AddPlatform(AddPlatformArgs),
     /// Create a new episode folder in the planning stage.
@@ -512,6 +514,29 @@ pub(crate) struct MarkPlaylistArgs {
     /// Detail to append, for example 'Added 2026-08-07T09:00:00Z'.
     #[arg(long)]
     pub(crate) note: Option<String>,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct MarkPostedArgs {
+    /// Episode directory or canonical metadata file.
+    #[arg(value_parser = tilde_pathbuf, value_hint = ValueHint::AnyPath)]
+    pub(crate) path: PathBuf,
+
+    /// Where it was posted: a platform section such as X or LinkedIn, added
+    /// if the record lacks it, or an [archive.<name>] destination by name or
+    /// heading.
+    pub(crate) destination: String,
+
+    /// The post's https:// address.
+    pub(crate) url: String,
+
+    /// When it was posted, as it should be recorded. Defaults to now, in UTC.
+    #[arg(long)]
+    pub(crate) date: Option<String>,
+
+    /// Replace a post URL or date already recorded.
+    #[arg(long)]
+    pub(crate) force: bool,
 }
 
 #[derive(Debug, clap::Args)]

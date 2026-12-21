@@ -13,8 +13,9 @@
 //! description in one fixed layout, so a model has nothing to add.
 
 use crate::channel::{ArchiveTarget, ChannelConfig};
+use crate::document::{Change, Document};
 use crate::episode::EpisodeReport;
-use crate::links;
+use crate::{links, skeleton};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::ops::Range;
@@ -219,6 +220,69 @@ pub fn archive<'a>(
     }
 }
 
+/// Record a post published by hand: its URL, and when, in the destination's
+/// section of the episode record, adding the section if the record lacks
+/// it. `destination` is a platform section such as `X`, or an
+/// `[archive.<name>]` destination by name or heading.
+///
+/// A recorded post is never replaced without `force`, and recording the same
+/// URL again changes nothing. New records name the archive topic in
+/// `Archive post URL`, where the post's own URL goes, so that value counts as
+/// unset.
+pub fn mark_posted(
+    document: &mut Document,
+    config: &ChannelConfig,
+    destination: &str,
+    url: &str,
+    date: &str,
+    force: bool,
+) -> Result<Vec<Change>> {
+    if !links::is_safe_url(url) {
+        bail!("the post URL must be one https:// address, got '{url}'");
+    }
+    let destination = destination.trim();
+    let archive = config.archive.iter().find(|(name, _)| {
+        name.eq_ignore_ascii_case(destination)
+            || skeleton::archive_heading(name).eq_ignore_ascii_case(destination)
+    });
+    let mut changes = Vec::new();
+    let (heading, labels, topic) = match archive {
+        Some((name, target)) => {
+            let heading = skeleton::archive_heading(name);
+            let topic = target.topic_url.as_deref();
+            changes.extend(document.add_archive(&heading, topic)?);
+            (heading, ("Archive post URL", "Posted"), topic)
+        }
+        None => {
+            let heading = platform_for_heading(destination)
+                .map_or(destination, |platform| platform.heading)
+                .to_owned();
+            changes.extend(document.add_platform(&heading)?);
+            (heading, ("Post URL", "Post Date"), None)
+        }
+    };
+    // Write under the heading as the record spells it.
+    let section = document
+        .publicity_section(&heading)
+        .with_context(|| format!("no '{heading}' section under the publicity heading"))?;
+    let recorded = section
+        .post_url
+        .filter(|current| Some(current.as_str()) != topic);
+    match recorded {
+        Some(recorded) if recorded == url => return Ok(changes),
+        Some(recorded) if !force => bail!(
+            "{} already records the post {recorded}; pass --force to replace it",
+            section.platform
+        ),
+        _ => {}
+    }
+    let (url_label, date_label) = labels;
+    // Checked above, so the topic a new record names can be replaced.
+    changes.extend(document.set_or_add_field(url_label, &section.platform, url, true)?);
+    changes.extend(document.set_or_add_field(date_label, &section.platform, date, force)?);
+    Ok(changes)
+}
+
 /// The archive post for an episode: its publication date (or upload date)
 /// when recorded, its title, watch link and formatted YouTube description,
 /// laid out as the archive threads are.
@@ -415,6 +479,60 @@ mod tests {
             let error = archive_post(&report).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
         }
+    }
+
+    #[test]
+    fn a_post_replaces_the_archive_topic_but_not_a_recorded_post() {
+        let config: ChannelConfig = toml::from_str(
+            "[channel]\nid='t'\nname='T'\ntimezone='Europe/London'\n[archive.forum]\ntopic_url='https://forum.invalid/t/1'\n",
+        )
+        .unwrap();
+        // An older record: the topic where the post goes, and no Posted field.
+        let source = "## Social Media & Publicity\n\n### Forum Archive\n\n- **Archive post URL**: https://forum.invalid/t/1\n";
+        let mut document = Document::parse(Path::new("record.md"), source);
+        let mark = |document: &mut Document, url: &str, date: &str, force: bool| {
+            mark_posted(document, &config, "Forum Archive", url, date, force)
+        };
+        let changes = mark(
+            &mut document,
+            "https://forum.invalid/t/1/7",
+            "2026-12-21T10:00:00Z",
+            false,
+        )
+        .unwrap();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(
+            document.render(),
+            "## Social Media & Publicity\n\n### Forum Archive\n\n- **Archive post URL**: https://forum.invalid/t/1/7\n- **Posted**: 2026-12-21T10:00:00Z\n"
+        );
+
+        let error = mark(
+            &mut document,
+            "https://forum.invalid/t/1/8",
+            "2026-12-22",
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("Forum Archive already records the post https://forum.invalid/t/1/7"),
+            "{error}"
+        );
+        // By configuration name too, and only with force.
+        mark_posted(
+            &mut document,
+            &config,
+            "forum",
+            "https://forum.invalid/t/1/8",
+            "2026-12-22",
+            true,
+        )
+        .unwrap();
+        assert!(
+            document
+                .render()
+                .ends_with("https://forum.invalid/t/1/8\n- **Posted**: 2026-12-22\n")
+        );
     }
 
     #[test]

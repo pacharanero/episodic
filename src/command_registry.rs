@@ -378,6 +378,21 @@ pub(crate) fn run_episode(
             dry_run,
             format,
         ),
+        EpisodeCommand::MarkPosted(args) => {
+            let config = channel::resolve_path(config)?;
+            commands::episode::mark_posted(
+                &config,
+                &args.path,
+                &commands::episode::Posted {
+                    destination: &args.destination,
+                    url: &args.url,
+                    date: args.date.as_deref(),
+                    force: args.force,
+                },
+                dry_run,
+                format,
+            )
+        }
         EpisodeCommand::AddPlatform(args) => {
             commands::episode::add_platform(&args.path, &args.platform, dry_run, format)
         }
@@ -641,7 +656,8 @@ fn safety(path: &[String]) -> Safety {
         ]
         | [
             "episode",
-            "set" | "set-draft" | "set-tags" | "mark-playlist" | "add-platform" | "new" | "promote",
+            "set" | "set-draft" | "set-tags" | "mark-playlist" | "mark-posted" | "add-platform"
+            | "new" | "promote",
         ]
         | ["completions", _] => Safety::LocalWrite,
         _ => Safety::ReadOnly,
