@@ -33,12 +33,32 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    env:
+      # build.rs fails rather than build eps without the workbench frontend,
+      # and cargo publish builds the package itself, so a package missing
+      # gui/dist fails before it reaches crates.io.
+      EPS_REQUIRE_FRONTEND: "1"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
+
+      # The package carries the built workbench frontend (gui/dist, named in
+      # Cargo.toml's include), so it is built first.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Install the frontend's locked dependencies
+        run: npm ci --ignore-scripts
+        working-directory: gui
+
+      - name: Build the workbench frontend
+        run: npm run build
+        working-directory: gui
 
       - name: Set up pinned Rust toolchain
         run: |
@@ -55,8 +75,21 @@ jobs:
       - name: cargo test
         run: cargo test --locked --quiet
 
+      # Cargo counts the packaged gui/dist as uncommitted, because it is
+      # gitignored, so publishing needs --allow-dirty. This check keeps that
+      # to the built frontend: nothing tracked changed since the tag, and
+      # nothing untracked appeared outside the ignored build output.
+      - name: Check that only the built frontend differs from the tag
+        run: |
+          git diff --exit-code HEAD
+          changes="$(git status --porcelain)"
+          if [[ -n "$changes" ]]; then
+            printf '%s\n' "$changes" >&2
+            exit 1
+          fi
+
       - name: cargo publish (dry run)
-        run: cargo publish --dry-run --locked
+        run: cargo publish --dry-run --locked --allow-dirty
 
       - name: Authenticate with crates.io
         id: crates_io_auth
@@ -65,4 +98,4 @@ jobs:
       - name: cargo publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates_io_auth.outputs.token }}
-        run: cargo publish --locked
+        run: cargo publish --locked --allow-dirty

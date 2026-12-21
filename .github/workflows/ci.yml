@@ -13,9 +13,13 @@ permissions:
   contents: read
 
 jobs:
-  gui:
-    name: GUI typecheck and build
+  checks:
+    name: Format, lint, and test
     runs-on: ubuntu-latest
+    env:
+      # eps is tested as it ships, with the workbench frontend built into it;
+      # build.rs fails rather than build it without.
+      EPS_REQUIRE_FRONTEND: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,18 +30,9 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts
         working-directory: gui
+      # Typechecks the frontend, then builds the gui/dist that eps embeds.
       - run: npm run build
         working-directory: gui
-      - run: npm audit
-        working-directory: gui
-
-  checks:
-    name: Format, lint, and test
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Set up pinned Rust toolchain
         shell: bash
         run: |
@@ -62,6 +57,15 @@ jobs:
           tool: cargo-audit
           fallback: none
       - run: cargo audit
+      # The frontend's advisories are reported even when the crates' fail.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm audit
+        if: ${{ !cancelled() }}
+        working-directory: gui
 
   reuse:
     name: REUSE compliance

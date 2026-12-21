@@ -67,6 +67,8 @@ jobs:
     env:
       RELEASE_TAG: ${{ inputs.tag }}
       DIST_TARGET: ${{ matrix.target }}
+      # build.rs fails rather than build eps without the workbench frontend.
+      EPS_REQUIRE_FRONTEND: "1"
     steps:
       - name: Enable Windows long paths
         if: runner.os == 'Windows'
@@ -75,6 +77,18 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
           persist-credentials: false
+      # The workbench frontend is built here, never by Cargo, into the
+      # gui/dist that build.rs puts into eps.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install the frontend's locked dependencies
+        run: npm ci --ignore-scripts
+        working-directory: gui
+      - name: Build the workbench frontend
+        run: npm run build
+        working-directory: gui
       - name: Install cargo-dist (Unix)
         if: runner.os != 'Windows'
         shell: bash
