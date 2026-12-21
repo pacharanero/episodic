@@ -163,7 +163,7 @@ Adding a channel is a TOML file, not a code change. Editorial policy - chapter c
 
 ### Planning
 
-`eps episode new` creates the episode folder, show notes, and a metadata skeleton built entirely from channel configuration - playlists, archive destinations, recording links, YouTube defaults, host. `eps episode list` groups everything by lifecycle stage, understands the `YYYY.MM.DD-slug` convention, and descends into year subdirectories for a back catalogue. `eps episode promote` moves an episode between stages, and refuses to publish an episode with no recorded video ID, or to move backwards, without `--force`.
+`eps episode new` creates the episode folder, show notes, and a metadata skeleton built entirely from channel configuration - playlists, archive destinations, recording links, YouTube defaults, host. `eps episode list` groups everything by lifecycle stage, understands the `YYYY.MM.DD-slug` convention, and descends into year subdirectories for a back catalogue. `eps episode promote` moves an episode between stages, and refuses to publish an episode with no recorded video ID, or to move backwards, without `--force`. `eps episode rename` gives an episode a new title, date or both: the folder and every file named for it take the new name, and the record, show notes and thumbnail follow. It warns about editor projects whose links the rename breaks, or that it could not check, and changes nothing on YouTube.
 
 ### Pre-production and audio
 

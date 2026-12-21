@@ -912,6 +912,116 @@ impl Document {
             })
             .collect()
     }
+
+    /// Replace the first top-level heading's text when it reads exactly
+    /// `from`, keeping the `#` and spacing before it.
+    pub fn set_title_heading(&mut self, from: &str, to: &str) -> Result<Option<Change>> {
+        check_single_line("Heading", to)?;
+        let Some(index) = self
+            .structure()
+            .iter()
+            .position(|info| info.heading == Some(1))
+        else {
+            return Ok(None);
+        };
+        let text = &self.lines[index].text;
+        if from == to || parse_heading(text).is_none_or(|(_, title)| title != from) {
+            return Ok(None);
+        }
+        let level = text.len() - text.trim_start_matches('#').len();
+        let start = level
+            + text[level..]
+                .find(from)
+                .expect("the heading holds its title");
+        self.lines[index].text = format!("{}{to}{}", &text[..start], &text[start + from.len()..]);
+        Ok(Some(Change {
+            section: None,
+            label: "Heading".to_owned(),
+            from: from.to_owned(),
+            to: to.to_owned(),
+            line: index + 1,
+        }))
+    }
+
+    /// Replace the first line of text under `heading` when it reads exactly
+    /// `from`, as the show notes hold their date under `## Date`.
+    pub fn set_text_under(
+        &mut self,
+        heading: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<Option<Change>> {
+        check_single_line(heading, to)?;
+        let info = self.structure();
+        let Some(start) = (0..self.lines.len()).find(|index| {
+            info[*index].heading.is_some()
+                && parse_heading(&self.lines[*index].text)
+                    .is_some_and(|(_, title)| title == heading)
+        }) else {
+            return Ok(None);
+        };
+        let Some(index) = (start + 1..self.lines.len())
+            .take_while(|index| info[*index].heading.is_none())
+            .find(|index| !self.lines[*index].text.trim().is_empty())
+        else {
+            return Ok(None);
+        };
+        let text = &self.lines[index].text;
+        if from == to || info[index].fenced || text.trim() != from {
+            return Ok(None);
+        }
+        self.lines[index].text = text.replacen(from, to, 1);
+        Ok(Some(Change {
+            section: None,
+            label: heading.to_owned(),
+            from: from.to_owned(),
+            to: to.to_owned(),
+            line: index + 1,
+        }))
+    }
+
+    /// Rewrite each line outside a fenced block with `rewrite`, which returns
+    /// `None` to leave a line alone. A changed field is reported by its label
+    /// and values; any other line in full, under its heading.
+    pub fn rewrite_lines(&mut self, rewrite: impl Fn(&str) -> Option<String>) -> Vec<Change> {
+        let info = self.structure();
+        let mut changes = Vec::new();
+        for (index, info) in info.iter().enumerate() {
+            let line = &mut self.lines[index];
+            if info.fenced {
+                continue;
+            }
+            let Some(text) = rewrite(&line.text).filter(|text| *text != line.text) else {
+                continue;
+            };
+            let (label, from, to) = match (
+                field_label(&line.text),
+                field_value(&line.text),
+                field_value(&text),
+            ) {
+                (Some(label), Some((_, from)), Some((_, to))) => {
+                    (label.to_owned(), from.to_owned(), to.to_owned())
+                }
+                _ => (
+                    info.headings
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(|| "Text".to_owned()),
+                    line.text.clone(),
+                    text.clone(),
+                ),
+            };
+            line.text = text;
+            changes.push(Change {
+                section: None,
+                label,
+                from,
+                to,
+                line: index + 1,
+            });
+        }
+        changes
+    }
 }
 
 /// One platform under the publicity section of an episode record.
@@ -1755,5 +1865,77 @@ Human notes.
         let mut doc = document(source);
         doc.set_field("Video ID", None, "abc", false).unwrap();
         assert_eq!(doc.render(), "## YouTube\r\n\r\n- **Video ID**: abc\r\n");
+    }
+
+    #[test]
+    fn retitles_only_a_heading_that_reads_the_old_title() {
+        let mut doc = document("#  Old title \r\n\n## Old title\n");
+        assert!(doc.set_title_heading("Other", "New").unwrap().is_none());
+        let change = doc
+            .set_title_heading("Old title", "New title")
+            .unwrap()
+            .unwrap();
+        assert_eq!((change.label.as_str(), change.line), ("Heading", 1));
+        assert_eq!(doc.render(), "#  New title \r\n\n## Old title\n");
+        assert!(doc.set_title_heading("Old title", "A\nB").is_err());
+    }
+
+    #[test]
+    fn replaces_the_text_under_a_heading_only_when_it_matches() {
+        let mut doc = document("# T\n\n## Date\n\n2026.07.29\n\n## Notes\n\n2026.07.29\n");
+        assert!(
+            doc.set_text_under("Date", "2026-07-29", "2026-07-30")
+                .unwrap()
+                .is_none()
+        );
+        let change = doc
+            .set_text_under("Date", "2026.07.29", "2026.07.30")
+            .unwrap()
+            .unwrap();
+        assert_eq!((change.label.as_str(), change.line), ("Date", 5));
+        assert_eq!(
+            doc.render(),
+            "# T\n\n## Date\n\n2026.07.30\n\n## Notes\n\n2026.07.29\n"
+        );
+        // Nothing under the heading, or a code block, is left alone.
+        let mut doc = document("## Date\n\n```\n2026.07.29\n```\n");
+        assert!(doc.set_text_under("Date", "```", "x").unwrap().is_none());
+        let mut doc = document("## Date\n\n## Next\n2026.07.29\n");
+        assert!(
+            doc.set_text_under("Date", "2026.07.29", "x")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn rewrites_lines_outside_code_blocks() {
+        let mut doc = document(
+            "## Files\n\n- **Video File**: `old.mp4`\n- old.srt\n\n```text\nold.mp4\n```\n",
+        );
+        let changes =
+            doc.rewrite_lines(|line| line.contains("old").then(|| line.replace("old", "new")));
+        assert_eq!(
+            doc.render(),
+            "## Files\n\n- **Video File**: `new.mp4`\n- new.srt\n\n```text\nold.mp4\n```\n"
+        );
+        let described = changes
+            .iter()
+            .map(|change| {
+                (
+                    change.label.as_str(),
+                    change.from.as_str(),
+                    change.to.as_str(),
+                    change.line,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            described,
+            [
+                ("Video File", "`old.mp4`", "`new.mp4`", 3),
+                ("Files", "- old.srt", "- new.srt", 4),
+            ]
+        );
     }
 }

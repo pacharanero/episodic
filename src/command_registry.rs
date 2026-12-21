@@ -414,6 +414,13 @@ pub(crate) fn run_episode(
         EpisodeCommand::Promote(args) => {
             commands::episode::promote(&args.path, &args.stage, args.force, dry_run, format)
         }
+        EpisodeCommand::Rename(args) => commands::episode::rename(
+            &args.path,
+            args.title.as_deref(),
+            args.date.as_deref(),
+            dry_run,
+            format,
+        ),
     }
 }
 
@@ -665,7 +672,7 @@ fn classified(path: &[String]) -> Option<Safety> {
             | [
                 "episode",
                 "set" | "set-draft" | "set-tags" | "mark-playlist" | "mark-posted" | "add-platform"
-                | "new" | "promote",
+                | "new" | "promote" | "rename",
             ]
             | ["completions", _] => Safety::LocalWrite,
             ["audio", "analyse"]
@@ -697,7 +704,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(unclassified.is_empty(), "unclassified: {unclassified:?}");
         assert!(matches!(
-            safety(&["episode".to_owned(), "promote".to_owned()]),
+            safety(&["episode".to_owned(), "rename".to_owned()]),
             Safety::LocalWrite
         ));
         assert!(matches!(

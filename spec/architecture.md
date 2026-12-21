@@ -28,7 +28,7 @@ The filesystem remains the source of truth. The core is reusable by the CLI, a f
 eps [--config <path>] [--format text|json|yaml] [--dry-run]
 
 eps channel list|show|validate
-eps episode new|inspect|list|validate|promote
+eps episode new|inspect|list|validate|promote|rename
 eps audio analyse|process
 eps transcript extract|transcribe
 eps metadata chapters|tags|description|social|archive

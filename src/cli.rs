@@ -462,6 +462,23 @@ pub(crate) enum EpisodeCommand {
     },
     /// Move an episode to another lifecycle stage.
     Promote(PromoteArgs),
+    /// Give an episode a new title, date, or both; its folder and files follow.
+    Rename(RenameArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct RenameArgs {
+    /// Episode directory or canonical metadata file.
+    #[arg(value_parser = tilde_pathbuf, value_hint = ValueHint::AnyPath)]
+    pub(crate) path: PathBuf,
+
+    /// The new title; the folder slug is derived from it.
+    #[arg(long)]
+    pub(crate) title: Option<String>,
+
+    /// The new episode date, as YYYY-MM-DD.
+    #[arg(long)]
+    pub(crate) date: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]

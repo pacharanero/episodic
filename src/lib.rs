@@ -19,6 +19,7 @@ pub mod milestone;
 pub mod output;
 pub mod paths;
 pub mod publicity;
+pub mod rename;
 pub mod retention;
 pub mod skeleton;
 pub mod thumbnail;

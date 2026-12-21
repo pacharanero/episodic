@@ -78,6 +78,21 @@ pub fn promote(
     output::write(format, &promotion, &promotion.as_text())
 }
 
+/// Give an episode a new title, date, or both.
+pub fn rename(
+    path: &Path,
+    title: Option<&str>,
+    date: Option<&str>,
+    dry_run: bool,
+    format: OutputFormat,
+) -> Result<()> {
+    let mut plan = crate::rename::plan(path, title, date)?;
+    if !dry_run && plan.changes_anything() {
+        crate::rename::apply(&mut plan)?;
+    }
+    output::write(format, &plan, &plan.as_text())
+}
+
 /// The result of a document update, reported identically for a dry run and an
 /// apply so the plan a user reviews is the plan that gets written.
 #[derive(Debug, Serialize)]

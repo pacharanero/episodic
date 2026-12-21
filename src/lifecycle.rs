@@ -286,6 +286,11 @@ fn is_year(path: &Path) -> bool {
         .is_some_and(|name| name.len() == 4 && name.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+/// The base for an ISO date and a slug: `YYYY.MM.DD-slug`.
+pub fn join_base(iso_date: &str, slug: &str) -> String {
+    format!("{}-{slug}", iso_date.replace('-', "."))
+}
+
 /// Split `YYYY.MM.DD-slug` into an ISO date and the slug.
 pub fn split_base(base: &str) -> Option<(String, String)> {
     let (date, slug) = base.split_at(base.char_indices().nth(10)?.0);

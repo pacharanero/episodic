@@ -81,7 +81,7 @@ pub fn plan(
         bail!("title '{title}' contains no characters usable in a folder name");
     }
 
-    let base = format!("{}-{slug}", iso.replace('-', "."));
+    let base = crate::lifecycle::join_base(&iso, &slug);
     let episode_path = episodes_path.join("in-planning").join(&base);
     if episode_path.exists() {
         bail!("{} already exists", episode_path.display());
@@ -343,7 +343,7 @@ fn title_case(value: &str) -> String {
 }
 
 /// Accept `YYYY-MM-DD` or `YYYY.MM.DD` and return the ISO form.
-fn normalise_date(date: &str) -> Result<String> {
+pub(crate) fn normalise_date(date: &str) -> Result<String> {
     let parts = date.split(['-', '.']).collect::<Vec<_>>();
     let valid = matches!(parts.as_slice(), [year, month, day]
         if year.len() == 4 && month.len() == 2 && day.len() == 2
@@ -363,7 +363,7 @@ fn normalise_date(date: &str) -> Result<String> {
 
 /// Remove a date the user repeated inside the title, which would otherwise be
 /// slugified into the folder name after the date prefix.
-fn strip_leading_date(title: &str) -> &str {
+pub(crate) fn strip_leading_date(title: &str) -> &str {
     let trimmed = title.trim_start();
     let mut characters = trimmed.char_indices();
     let looks_like_date = (0..10).all(|index| match characters.next() {
@@ -379,7 +379,7 @@ fn strip_leading_date(title: &str) -> &str {
         .trim()
 }
 
-fn slugify(title: &str) -> String {
+pub(crate) fn slugify(title: &str) -> String {
     let mut slug = String::new();
     for character in title.chars() {
         if character.is_ascii_alphanumeric() {

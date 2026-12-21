@@ -914,6 +914,432 @@ fn a_promotion_dry_run_moves_nothing() {
     );
 }
 
+/// Every entry under a folder, with each file's bytes, to show that a
+/// rehearsed or refused rename changed nothing.
+fn tree(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut entries = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            if path.is_dir() {
+                pending.push(path);
+                entries.push((relative, None));
+            } else {
+                entries.push((relative, Some(fs::read(&path).unwrap())));
+            }
+        }
+    }
+    entries.sort();
+    entries
+}
+
+/// An episode in production, with the files and mentions a rename carries
+/// along, and some it must leave alone.
+fn episode_in_production(workspace: &Workspace) -> PathBuf {
+    workspace
+        .eps(&["episode", "new", "2026-07-29", "NHS numbers"])
+        .unwrap();
+    let base = "2026.07.29-nhs-numbers";
+    let folder = workspace.root.join("episodes/in-progress").join(base);
+    fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    fs::rename(
+        workspace.root.join("episodes/in-planning").join(base),
+        &folder,
+    )
+    .unwrap();
+    for (name, content) in [
+        (format!("{base}.mp4"), "edited master".to_owned()),
+        (format!("{base}-final.mp4"), "an earlier export".to_owned()),
+        (
+            format!(".{base}.youtube-upload-session"),
+            "https://upload.invalid/session".to_owned(),
+        ),
+        (format!("{base}.frames/frame-01.jpg"), "frame".to_owned()),
+        (
+            format!("{base}.thumbnail.svg"),
+            format!("<svg>\n<image href=\"{base}.frames/frame-01.jpg\"/>\n</svg>\n"),
+        ),
+        (
+            format!("{base}/{base}.mlt"),
+            format!("<producer resource=\"../{base}.mp4\"/>"),
+        ),
+        ("guest-photo.jpg".to_owned(), "photo".to_owned()),
+        (format!("slides/{base}.pdf"), "slides".to_owned()),
+    ] {
+        let path = folder.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    // Blender compresses its projects with zstd, which hides the names inside.
+    fs::write(
+        folder.join(format!("{base}.blend")),
+        [0x28, 0xB5, 0x2F, 0xFD, 0x00],
+    )
+    .unwrap();
+    let mut notes = fs::read_to_string(folder.join(format!("{base}.md"))).unwrap();
+    notes.push_str(&format!(
+        "\n- {base}.mp4\n- {base}-final.mp4\n- [{base}](https://drive.invalid/{base}/)\n"
+    ));
+    fs::write(folder.join(format!("{base}.md")), notes).unwrap();
+    let record = folder.join(format!("{base}.episode-data.md"));
+    let mut text = fs::read_to_string(&record).unwrap();
+    text.push_str(&format!(
+        "\nThe project is `{base}/{base}.mlt`; part two will be 2026.07.29-nhs-numbers2.\n"
+    ));
+    fs::write(record, text).unwrap();
+    folder
+}
+
+#[test]
+fn renaming_by_title_carries_the_folder_files_and_references_along() {
+    let workspace = Workspace::new();
+    let folder = episode_in_production(&workspace);
+    let episodes = workspace.root.join("episodes");
+    let before = tree(&episodes);
+    let (old, new) = ("2026.07.29-nhs-numbers", "2026.07.29-nhs-number-matching");
+    let rename = |extra: &[&str]| {
+        let mut arguments = vec!["--format", "json"];
+        arguments.extend_from_slice(extra);
+        arguments.extend([
+            "episode",
+            "rename",
+            folder.to_str().unwrap(),
+            "--title",
+            "NHS number matching",
+        ]);
+        let output = workspace.eps(&arguments).unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    let plan = rename(&["--dry-run"]);
+    assert_eq!(tree(&episodes), before, "a dry run changed files");
+    assert_eq!(
+        (plan["new_base"].as_str(), plan["applied"].as_bool()),
+        (Some(new), Some(false))
+    );
+    let renames = plan["renames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| (item["from"].as_str().unwrap(), item["to"].as_str().unwrap()))
+        .collect::<Vec<_>>();
+    // Children before the folders that hold them, and nothing not named for
+    // the episode, such as the guest photo or the slides.
+    assert_eq!(
+        renames,
+        [
+            (
+                format!(".{old}.youtube-upload-session").as_str(),
+                format!(".{new}.youtube-upload-session").as_str()
+            ),
+            (
+                format!("{old}/{old}.mlt").as_str(),
+                format!("{new}/{new}.mlt").as_str()
+            ),
+            (old, new),
+            (
+                format!("{old}-final.mp4").as_str(),
+                format!("{new}-final.mp4").as_str()
+            ),
+            (
+                format!("{old}.blend").as_str(),
+                format!("{new}.blend").as_str()
+            ),
+            (
+                format!("{old}.episode-data.md").as_str(),
+                format!("{new}.episode-data.md").as_str()
+            ),
+            (
+                format!("{old}.frames").as_str(),
+                format!("{new}.frames").as_str()
+            ),
+            (format!("{old}.md").as_str(), format!("{new}.md").as_str()),
+            (format!("{old}.mp4").as_str(), format!("{new}.mp4").as_str()),
+            (
+                format!("{old}.thumbnail.svg").as_str(),
+                format!("{new}.thumbnail.svg").as_str()
+            ),
+        ]
+    );
+    let edited = plan["edits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edit| {
+            Path::new(edit["path"].as_str().unwrap())
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        edited,
+        [
+            format!("{new}.episode-data.md"),
+            format!("{new}.md"),
+            format!("{new}.thumbnail.svg")
+        ]
+    );
+    let warnings = plan["warnings"].to_string();
+    for expected in [
+        format!("{new}/{new}.mlt names {old}"),
+        format!("{new}.blend is compressed, so eps could not check it"),
+    ] {
+        assert!(warnings.contains(&expected), "{warnings}");
+    }
+
+    let done = rename(&[]);
+    assert_eq!(done["applied"], true);
+    assert!(!folder.exists());
+    let renamed = folder.with_file_name(new);
+    for kept in ["guest-photo.jpg", &format!("slides/{old}.pdf")] {
+        assert!(renamed.join(kept).is_file(), "{kept}");
+    }
+    for (name, content) in [
+        (format!("{new}.mp4"), "edited master".to_owned()),
+        (format!("{new}-final.mp4"), "an earlier export".to_owned()),
+        (
+            format!(".{new}.youtube-upload-session"),
+            "https://upload.invalid/session".to_owned(),
+        ),
+        (format!("{new}.frames/frame-01.jpg"), "frame".to_owned()),
+        // The composed thumbnail still finds its frame.
+        (
+            format!("{new}.thumbnail.svg"),
+            format!("<svg>\n<image href=\"{new}.frames/frame-01.jpg\"/>\n</svg>\n"),
+        ),
+        // The project is renamed, not rewritten: that is the editor's job.
+        (
+            format!("{new}/{new}.mlt"),
+            format!("<producer resource=\"../{old}.mp4\"/>"),
+        ),
+    ] {
+        assert_eq!(
+            fs::read_to_string(renamed.join(&name)).unwrap(),
+            content,
+            "{name}"
+        );
+    }
+
+    let record = fs::read_to_string(renamed.join(format!("{new}.episode-data.md"))).unwrap();
+    for expected in [
+        "# Episode Data: NHS number matching\n".to_owned(),
+        "- **Title**: NHS number matching\n".to_owned(),
+        "- **Episode Date**: 2026-07-29\n".to_owned(),
+        format!("- **Video File**: `{new}.mp4`\n"),
+        format!("- **Show Notes**: `{new}.md`\n"),
+        format!("- **Description (formatted)**: `{new}.youtube-description.txt`\n"),
+        format!("The project is `{new}/{new}.mlt`; part two will be 2026.07.29-nhs-numbers2.\n"),
+    ] {
+        assert!(
+            record.contains(&expected),
+            "missing {expected:?} in\n{record}"
+        );
+    }
+    let notes = fs::read_to_string(renamed.join(format!("{new}.md"))).unwrap();
+    for expected in [
+        "# NHS number matching\n".to_owned(),
+        "## Date\n\n2026.07.29\n".to_owned(),
+        format!("- {new}.mp4\n- {new}-final.mp4\n"),
+        // The link's text names the folder; its address is somewhere else.
+        format!("- [{new}](https://drive.invalid/{old}/)\n"),
+    ] {
+        assert!(
+            notes.contains(&expected),
+            "missing {expected:?} in\n{notes}"
+        );
+    }
+
+    let output = workspace
+        .eps(&[
+            "--format",
+            "json",
+            "episode",
+            "inspect",
+            renamed.to_str().unwrap(),
+        ])
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        (report["stage"].as_str(), report["fields"]["title"].as_str()),
+        (Some("in-progress"), Some("NHS number matching"))
+    );
+}
+
+#[test]
+fn renaming_by_date_keeps_a_back_catalogue_episode_in_its_year() {
+    let workspace = Workspace::new();
+    workspace
+        .eps(&["episode", "new", "2025-03-01", "Archived conversation"])
+        .unwrap();
+    let filed = workspace
+        .root
+        .join("episodes/published/2025/2025.03.01-archived-conversation");
+    fs::create_dir_all(filed.parent().unwrap()).unwrap();
+    fs::rename(
+        workspace
+            .root
+            .join("episodes/in-planning/2025.03.01-archived-conversation"),
+        &filed,
+    )
+    .unwrap();
+
+    let output = workspace
+        .eps(&[
+            "episode",
+            "rename",
+            filed.to_str().unwrap(),
+            "--date",
+            "2025-03-08",
+        ])
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.starts_with(
+            "Renamed 2025.03.01-archived-conversation to 2025.03.08-archived-conversation"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("Warning"), "{text}");
+    let moved = filed.with_file_name("2025.03.08-archived-conversation");
+    let record =
+        fs::read_to_string(moved.join("2025.03.08-archived-conversation.episode-data.md")).unwrap();
+    assert!(
+        record.contains("- **Episode Date**: 2025-03-08\n"),
+        "{record}"
+    );
+    assert!(
+        record.contains("- **Title**: Archived conversation\n"),
+        "{record}"
+    );
+    let notes = fs::read_to_string(moved.join("2025.03.08-archived-conversation.md")).unwrap();
+    assert!(notes.contains("## Date\n\n2025.03.08\n"), "{notes}");
+
+    // A new year is allowed, but the folder is not refiled.
+    let output = workspace
+        .eps(&[
+            "episode",
+            "rename",
+            moved.to_str().unwrap(),
+            "--date",
+            "2026-01-05",
+        ])
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("Warning: It stays filed under 2025"),
+        "{text}"
+    );
+    assert!(
+        filed
+            .with_file_name("2026.01.05-archived-conversation")
+            .is_dir()
+    );
+}
+
+#[test]
+fn renaming_by_title_and_date_together() {
+    let workspace = Workspace::new();
+    workspace
+        .eps(&["episode", "new", "2026-09-15", "Rural informatics"])
+        .unwrap();
+    let planned = workspace
+        .root
+        .join("episodes/in-planning/2026.09.15-rural-informatics");
+    workspace
+        .eps(&[
+            "episode",
+            "rename",
+            planned.to_str().unwrap(),
+            "--title",
+            "2026-09-22 Informatics in rural practice",
+            "--date",
+            "2026.09.22",
+        ])
+        .unwrap();
+    let base = "2026.09.22-informatics-in-rural-practice";
+    let moved = planned.with_file_name(base);
+    let record = fs::read_to_string(moved.join(format!("{base}.episode-data.md"))).unwrap();
+    for expected in [
+        "# Episode Data: Informatics in rural practice\n",
+        "- **Episode Date**: 2026-09-22\n",
+        "- **Title**: Informatics in rural practice\n",
+    ] {
+        assert!(
+            record.contains(expected),
+            "missing {expected:?} in\n{record}"
+        );
+    }
+    let notes = fs::read_to_string(moved.join(format!("{base}.md"))).unwrap();
+    assert!(
+        notes.starts_with("# Informatics in rural practice\n\n## Date\n\n2026.09.22\n"),
+        "{notes}"
+    );
+    let output = workspace
+        .eps(&["--format", "json", "episode", "list"])
+        .unwrap();
+    let list: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(list["episodes"][0]["base"], base);
+}
+
+#[test]
+fn a_refused_rename_changes_nothing() {
+    let workspace = Workspace::new();
+    for date in ["2026-09-15", "2026-09-16"] {
+        workspace
+            .eps(&["episode", "new", date, "Rural informatics"])
+            .unwrap();
+    }
+    let folder = workspace
+        .root
+        .join("episodes/in-planning/2026.09.15-rural-informatics");
+    fs::write(folder.join("2026.09.15-rural-informatics.mp4"), "media").unwrap();
+    fs::write(folder.join("2026.09.15-urban-informatics.mp4"), "other").unwrap();
+    let episodes = workspace.root.join("episodes");
+    let before = tree(&episodes);
+    let path = folder.to_str().unwrap();
+
+    for (arguments, expected) in [
+        (vec!["--date", "2026-09-16"], "already exists"),
+        (vec!["--title", "Urban informatics"], "already exists"),
+        (vec![], "a new --title, a new --date, or both"),
+        (vec!["--date", "2026-13-01"], "not a real calendar date"),
+        (vec!["--title", "Rural\n- **Video ID**: forged"], "one line"),
+        (vec!["--title", "2026-09-20"], "only a date"),
+        (vec!["--title", "!!!"], "no characters usable"),
+    ] {
+        let mut all = vec!["episode", "rename", path];
+        all.extend(arguments);
+        let output = workspace.run(&all);
+        assert!(!output.status.success(), "{all:?} succeeded");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains(expected), "{all:?}: {error}");
+        assert_eq!(tree(&episodes), before, "{all:?} changed files");
+    }
+
+    // The same title and date is not an error, and changes nothing.
+    let output = workspace
+        .eps(&[
+            "episode",
+            "rename",
+            path,
+            "--title",
+            "Rural informatics",
+            "--date",
+            "2026-09-15",
+        ])
+        .unwrap();
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .starts_with("Nothing to change")
+    );
+    assert_eq!(tree(&episodes), before);
+}
+
 /// Write an executable stand-in for an external tool.
 fn fake(directory: &Path, name: &str, script: &str) -> PathBuf {
     let path = directory.join(name);
