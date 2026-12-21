@@ -383,7 +383,7 @@ pub(crate) fn run_episode(
             commands::episode::mark_posted(
                 &config,
                 &args.path,
-                &commands::episode::Posted {
+                &crate::publicity::Posted {
                     destination: &args.destination,
                     url: &args.url,
                     date: args.date.as_deref(),

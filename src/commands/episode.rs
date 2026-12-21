@@ -6,6 +6,7 @@ use crate::document::{self, Change, Document};
 use crate::episode;
 use crate::lifecycle;
 use crate::output::{self, OutputFormat};
+use crate::publicity::Posted;
 use crate::skeleton;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -178,15 +179,6 @@ pub fn mark_playlist(
     finish(document, metadata_path, changes, dry_run, format)
 }
 
-/// A post published by hand, to record.
-pub struct Posted<'a> {
-    pub destination: &'a str,
-    pub url: &'a str,
-    /// When it was posted; now, in UTC, when not given.
-    pub date: Option<&'a str>,
-    pub force: bool,
-}
-
 /// Record a post's URL and date in its destination's section.
 pub fn mark_posted(
     config_path: &Path,
@@ -198,15 +190,8 @@ pub fn mark_posted(
     let config = channel::load(config_path)?;
     let (_, metadata_path, _) = episode::locate(path)?;
     let mut document = Document::read(&metadata_path)?;
-    let date = posted.date.map_or_else(document::utc_now, str::to_owned);
-    let changes = crate::publicity::mark_posted(
-        &mut document,
-        &config,
-        posted.destination,
-        posted.url,
-        &date,
-        posted.force,
-    )?;
+    let changes =
+        crate::publicity::mark_posted(&mut document, &config, posted, &document::utc_now())?;
 
     finish(document, metadata_path, changes, dry_run, format)
 }

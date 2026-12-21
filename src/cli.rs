@@ -530,7 +530,8 @@ pub(crate) struct MarkPostedArgs {
     /// The post's https:// address.
     pub(crate) url: String,
 
-    /// When it was posted, as it should be recorded. Defaults to now, in UTC.
+    /// When it was posted, as it should be recorded. Without it, a date the
+    /// section already records is kept; otherwise now, in UTC, is recorded.
     #[arg(long)]
     pub(crate) date: Option<String>,
 

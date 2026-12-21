@@ -220,27 +220,41 @@ pub fn archive<'a>(
     }
 }
 
+/// A post published by hand, to record.
+pub struct Posted<'a> {
+    /// A platform section such as `X`, or an `[archive.<name>]` destination
+    /// by name or heading.
+    pub destination: &'a str,
+    pub url: &'a str,
+    /// When it was posted, if known.
+    pub date: Option<&'a str>,
+    /// Replace a post, or a date, already recorded.
+    pub force: bool,
+}
+
 /// Record a post published by hand: its URL, and when, in the destination's
 /// section of the episode record, adding the section if the record lacks
-/// it. `destination` is a platform section such as `X`, or an
-/// `[archive.<name>]` destination by name or heading.
+/// it.
 ///
 /// A recorded post is never replaced without `force`, and recording the same
 /// URL again changes nothing. New records name the archive topic in
 /// `Archive post URL`, where the post's own URL goes, so that value counts as
-/// unset.
+/// unset. The date is the post's: without one given, a date the section
+/// already records is kept, and `now` is recorded only where there is none
+/// or another post replaces the recorded one.
 pub fn mark_posted(
     document: &mut Document,
     config: &ChannelConfig,
-    destination: &str,
-    url: &str,
-    date: &str,
-    force: bool,
+    posted: &Posted,
+    now: &str,
 ) -> Result<Vec<Change>> {
+    let Posted {
+        url, date, force, ..
+    } = *posted;
     if !links::is_safe_url(url) {
         bail!("the post URL must be one https:// address, got '{url}'");
     }
-    let destination = destination.trim();
+    let destination = posted.destination.trim();
     let archive = config.archive.iter().find(|(name, _)| {
         name.eq_ignore_ascii_case(destination)
             || skeleton::archive_heading(name).eq_ignore_ascii_case(destination)
@@ -268,18 +282,26 @@ pub fn mark_posted(
     let recorded = section
         .post_url
         .filter(|current| Some(current.as_str()) != topic);
-    match recorded {
+    let replacing = match recorded {
         Some(recorded) if recorded == url => return Ok(changes),
         Some(recorded) if !force => bail!(
             "{} already records the post {recorded}; pass --force to replace it",
             section.platform
         ),
-        _ => {}
-    }
+        Some(_) => true,
+        None => false,
+    };
     let (url_label, date_label) = labels;
     // Checked above, so the topic a new record names can be replaced.
     changes.extend(document.set_or_add_field(url_label, &section.platform, url, true)?);
-    changes.extend(document.set_or_add_field(date_label, &section.platform, date, force)?);
+    let date = match (date, &section.post_date) {
+        (Some(date), _) => Some(date),
+        (None, Some(_)) if !replacing => None,
+        (None, _) => Some(now),
+    };
+    if let Some(date) = date {
+        changes.extend(document.set_or_add_field(date_label, &section.platform, date, force)?);
+    }
     Ok(changes)
 }
 
@@ -490,13 +512,19 @@ mod tests {
         // An older record: the topic where the post goes, and no Posted field.
         let source = "## Social Media & Publicity\n\n### Forum Archive\n\n- **Archive post URL**: https://forum.invalid/t/1\n";
         let mut document = Document::parse(Path::new("record.md"), source);
-        let mark = |document: &mut Document, url: &str, date: &str, force: bool| {
-            mark_posted(document, &config, "Forum Archive", url, date, force)
+        let mark = |document: &mut Document, destination, url, force| {
+            let posted = Posted {
+                destination,
+                url,
+                date: None,
+                force,
+            };
+            mark_posted(document, &config, &posted, "2026-12-21T10:00:00Z")
         };
         let changes = mark(
             &mut document,
+            "Forum Archive",
             "https://forum.invalid/t/1/7",
-            "2026-12-21T10:00:00Z",
             false,
         )
         .unwrap();
@@ -508,8 +536,8 @@ mod tests {
 
         let error = mark(
             &mut document,
+            "Forum Archive",
             "https://forum.invalid/t/1/8",
-            "2026-12-22",
             false,
         )
         .unwrap_err()
@@ -518,21 +546,52 @@ mod tests {
             error.contains("Forum Archive already records the post https://forum.invalid/t/1/7"),
             "{error}"
         );
-        // By configuration name too, and only with force.
-        mark_posted(
-            &mut document,
-            &config,
-            "forum",
-            "https://forum.invalid/t/1/8",
-            "2026-12-22",
-            true,
-        )
-        .unwrap();
+        // By configuration name too, and only with force. A post given with
+        // its date records that date.
+        let posted = Posted {
+            destination: "forum",
+            url: "https://forum.invalid/t/1/8",
+            date: Some("2026-12-22"),
+            force: true,
+        };
+        mark_posted(&mut document, &config, &posted, "2026-12-23T00:00:00Z").unwrap();
         assert!(
             document
                 .render()
                 .ends_with("https://forum.invalid/t/1/8\n- **Posted**: 2026-12-22\n")
         );
+    }
+
+    #[test]
+    fn a_post_date_already_recorded_is_kept_unless_the_post_is_replaced() {
+        let config: ChannelConfig =
+            toml::from_str("[channel]\nid='t'\nname='T'\ntimezone='Europe/London'\n").unwrap();
+        // Posted by hand before eps recorded posts: a date, but no address.
+        let source = "## Social Media & Publicity\n\n### Bluesky\n\n- **Post URL**: [To be added]\n- **Post Date**: 2026-04-27 12:45 UTC\n";
+        let mut document = Document::parse(Path::new("record.md"), source);
+        let mark = |document: &mut Document, url, force| {
+            let posted = Posted {
+                destination: "bluesky",
+                url,
+                date: None,
+                force,
+            };
+            mark_posted(document, &config, &posted, "2026-12-21T10:00:00Z")
+        };
+        let changes = mark(&mut document, "https://bsky.app/profile/a/post/1", false).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert!(
+            document.render().ends_with(
+                "- **Post URL**: https://bsky.app/profile/a/post/1\n- **Post Date**: 2026-04-27 12:45 UTC\n"
+            ),
+            "{}",
+            document.render()
+        );
+        // A different post, forced, is posted now.
+        mark(&mut document, "https://bsky.app/profile/a/post/2", true).unwrap();
+        assert!(document.render().ends_with(
+            "- **Post URL**: https://bsky.app/profile/a/post/2\n- **Post Date**: 2026-12-21T10:00:00Z\n"
+        ));
     }
 
     #[test]
