@@ -13,6 +13,28 @@ homepage = "https://github.com/pacharanero/episodic"
 readme = "README.md"
 keywords = ["youtube", "podcast", "video", "publishing", "cli"]
 categories = ["command-line-utilities", "multimedia"]
+# What the crates.io package carries. gui/dist is the built workbench
+# frontend that build.rs puts into eps: it is gitignored, so only this list
+# brings it in, and the frontend's source comes with it.
+include = [
+    "/build.rs",
+    "/src/**",
+    "/gui/dist/**",
+    "/gui/src/**",
+    "/gui/index.html",
+    "/gui/package.json",
+    "/gui/package-lock.json",
+    "/gui/tsconfig.json",
+    "/gui/vite.config.ts",
+    "/tests/**",
+    "/channels/**",
+    "/CHANGELOG.md",
+    "/LICENSE",
+    "/LICENSES/**",
+    "/README.md",
+    "/REUSE.toml",
+    "/SECURITY.md",
+]
 
 # These GUIDs identify the MSI product line and its PATH component. They must
 # never change: Windows uses them to recognise one install as an upgrade of

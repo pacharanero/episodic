@@ -30,22 +30,34 @@ One job runs at a time per episode; a second waits and says which job it is wait
 
 ## Running it
 
+Run `eps gui` in a channel folder, or name the channel's configuration:
+
+```bash
+eps gui --config /path/to/channel/eps.toml
+```
+
+The workbench is built into `eps`, so a release installer, `cargo install episodic-cli` or `s/install` is all it needs. Version 0.1.0 predates it.
+
+Open the private URL printed by the server in your browser. The fragment contains a per-launch access token; do not share that URL. It is removed from the address bar and held in the tab's session storage. The server listens only on `127.0.0.1` and rejects mismatched Host and Origin headers. There is no general command endpoint: the page can ask only for the named steps above, and the server builds each command line itself, from the episode, media file, drafting prompt, archive or publicity destination it finds in the workspace. Other same-user processes with access to your terminal or browser are outside this protection boundary.
+
+`--port 8765` selects a fixed loopback port. Without it the OS selects a free port. No browser opens automatically, no remote services are contacted by the page (YouTube and compose links open only when you select them), and credentials are not read or returned. Local upload readiness is the existing CLI inspection result, not proof of remote publication or an independent media check.
+
+The footer links to the licences of the libraries bundled into the page.
+
+## Working on the frontend
+
 From the source checkout, install the frontend dependencies once:
 
 ```bash
 npm --prefix gui ci --ignore-scripts
 ```
 
-Then run against an explicitly selected channel:
+Then build the frontend and serve it against a channel:
 
 ```bash
 s/gui-dev --config /path/to/channel/eps.toml
 ```
 
-Open the private URL printed by the server in your browser. The fragment contains a per-launch access token; do not share that URL. It is removed from the address bar and held in the tab's session storage. The server listens only on `127.0.0.1` and rejects mismatched Host and Origin headers. There is no general command endpoint: the page can ask only for the named steps above, and the server builds each command line itself, from the episode, media file, drafting prompt, archive or publicity destination it finds in the workspace. Other same-user processes with access to your terminal or browser are outside this protection boundary.
-
-`--port 8765` selects a fixed loopback port. Without it the OS selects a free port. No browser opens automatically, no remote services are contacted by the page (YouTube and compose links open only when you select them), and credentials are not read or returned. Local upload readiness is the existing CLI inspection result, not proof of remote publication or an independent media check.
-
-Frontend assets are currently supplied through `--assets`, not embedded in release binaries. `s/gui-dev` builds them before running the source binary; a published `eps` version predating this work will not have the command. Packaging remains part of R33.
+`s/gui-dev` passes `--assets gui/dist`, which serves a frontend build from disk instead of the one inside the binary. Cargo never runs Node: `cargo build` embeds `gui/dist` in `eps` when it exists, and warns when it does not, in which case `eps gui` needs `--assets`. `EPS_REQUIRE_FRONTEND=1` turns that warning into an error; CI, the release workflows, `s/build` and `s/install` set it.
 
 Run `s/lint`, `s/test`, `npm --prefix gui run build` and `npm --prefix gui audit` before committing. Browser smoke checks are documented in `gui/e2e/README.md`.

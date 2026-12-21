@@ -39,7 +39,7 @@ path = [
     "agent-instructions.md",
     "channels/**/*.md",
     "docs/**/*.md",
-    "gui/**/*.md",
+    "gui/e2e/*.md",
     "spec/**/*.md",
     "tests/fixtures/**/*.md",
 ]

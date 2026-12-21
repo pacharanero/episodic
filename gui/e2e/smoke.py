@@ -198,6 +198,14 @@ episode_link = 'first-comment'
             page.get_by_role("button", name="Channel", exact=True).click()
             page.get_by_role("dialog").get_by_role("cell", name="synthetic-model").wait_for()
             page.keyboard.press("Escape")
+            # The bundle drops its libraries' licence comments, so the footer
+            # links to the notices the build collected.
+            with context.expect_page() as opened:
+                page.get_by_role("link", name="Third-party licences").click()
+            licences = opened.value
+            licences.wait_for_load_state()
+            assert "## react - " in licences.locator("body").inner_text(), "licences must list the bundled libraries"
+            licences.close()
             page.get_by_role("textbox", name="Find an episode").fill("published discussion")
             assert page.locator("article.episode").count() == 1
             page.locator(".card-open").click()

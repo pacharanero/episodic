@@ -65,9 +65,11 @@ enum RootCommand {
     Mcp,
     /// Serve the channel workbench in the browser on loopback.
     Gui {
-        /// Built frontend directory (run npm run build in gui/ first).
+        /// Serve a frontend build from this directory instead of the one built
+        /// into eps, for working on the frontend (npm run build in gui/ makes
+        /// gui/dist).
         #[arg(long, value_parser = tilde_pathbuf, value_hint = ValueHint::DirPath)]
-        assets: PathBuf,
+        assets: Option<PathBuf>,
         /// Loopback port; zero selects an available port.
         #[arg(long, default_value_t = 0)]
         port: u16,

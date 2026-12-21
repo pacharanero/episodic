@@ -2,10 +2,13 @@
 # SPDX-FileCopyrightText: 2026 Dr Marcus Baw and Koloki Ltd
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Build the release binary from any working directory.
+# Build the release binary, with the workbench frontend built into it, from
+# any working directory.
 
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
+npm --prefix gui run build
+export EPS_REQUIRE_FRONTEND=1
 exec cargo build --release "$@"

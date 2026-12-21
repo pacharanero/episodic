@@ -149,6 +149,7 @@ mark { background: #fff1a8; color: var(--text); }
 .button-count { margin-left: 8px; color: var(--muted); font-weight: 400; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 footer { display: flex; justify-content: space-between; gap: 8px 24px; flex-wrap: wrap; border-top: 1px solid var(--border); padding: 16px 24px; background: var(--surface); }
+.footer-end { display: flex; gap: 8px 24px; flex-wrap: wrap; }
 .skip { position: absolute; top: -100px; left: 12px; color: var(--accent); background: var(--surface); padding: 12px; z-index: 100; }
 .skip:focus { top: 12px; }
 @media (max-width: 1000px) { .board { grid-template-columns: repeat(2, minmax(0, 1fr)); } .episode-layout { grid-template-columns: minmax(0, 1fr); } }

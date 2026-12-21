@@ -121,7 +121,7 @@ The headline role describes the Episodes and inspection headings. The channel he
 
 ## Layout
 
-The shell has a wrapping header, padded main content and a ruled footer. Header padding is 20px vertically and 24px horizontally; main padding is 24px. Main has a minimum height of 65vh, not a sticky-footer layout. Header and toolbar controls wrap with 16px gaps. The search field has a 230px minimum width.
+The shell has a wrapping header, padded main content and a ruled footer. The footer holds the guidance, then the last refresh time and a plain Third-party licences link, which opens the bundled libraries' notices in a new tab. Header padding is 20px vertically and 24px horizontally; main padding is 24px. Main has a minimum height of 65vh, not a sticky-footer layout. Header and toolbar controls wrap with 16px gaps. The search field has a 230px minimum width.
 
 The lifecycle board uses four equal columns with a 20px gap, two columns at viewport widths of 1000px or less, and one at 560px or less. At the narrow breakpoint, main and header padding becomes 16px. Episode cards have 16px padding and 12px bottom spacing. Inspection content has a maximum width of 1200px. Tables sit inside Mantine scroll areas.
 

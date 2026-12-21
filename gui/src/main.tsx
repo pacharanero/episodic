@@ -148,7 +148,10 @@ function App() {
     </main>
     <footer>
       <span>Local files are the source of truth; changes made outside the browser appear within a few seconds. Local steps run only after a dry-run preview. Nothing is uploaded or posted from here.</span>
-      {updated && <span role="status" aria-live="polite">Updated {updated.toLocaleTimeString()}</span>}
+      <span className="footer-end">
+        {updated && <span role="status" aria-live="polite">Updated {updated.toLocaleTimeString()}</span>}
+        <a href="/licences.md" target="_blank" rel="noopener noreferrer">Third-party licences</a>
+      </span>
     </footer>
     <JobsDrawer opened={showJobs} close={() => setShowJobs(false)} openEpisode={openEpisode} />
     {workspace && <NewEpisodeDialog opened={creating} close={() => setCreating(false)} open={path => setSelected(path)} safety={safetyOf(workspace.actions, 'episode_new')} />}

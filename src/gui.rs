@@ -21,7 +21,7 @@ use crate::{channel, episode, lifecycle, links, milestone, publicity, transcript
 use anyhow::{Context, Result, bail};
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{Path as WebPath, State},
     http::{HeaderMap, Request, StatusCode, header},
     middleware::{self, Next},
@@ -82,16 +82,28 @@ struct Server {
     jobs: jobs::Jobs,
 }
 
-pub fn run(config: Option<PathBuf>, assets: PathBuf, port: u16, dry_run: bool) -> Result<()> {
+pub fn run(
+    config: Option<PathBuf>,
+    assets: Option<PathBuf>,
+    port: u16,
+    dry_run: bool,
+) -> Result<()> {
     let config = channel::resolve_path(config.as_deref())?;
     channel::load(&config)?;
     // Loaded once: a server always serves the page it was started with, even
     // if gui/dist is rebuilt while it runs.
-    let frontend = Arc::new(Frontend::load(&assets)?);
+    let (frontend, source) = match &assets {
+        Some(directory) => (
+            Frontend::load(directory)?,
+            format!("from {}", directory.display()),
+        ),
+        None => (Frontend::built_in()?, "built into eps".to_owned()),
+    };
+    let frontend = Arc::new(frontend);
     // Jobs run this same binary, as `eps mcp` does.
     let executable = std::env::current_exe().context("could not locate the eps executable")?;
     if dry_run {
-        eprintln!("Would serve the workbench on 127.0.0.1:{port}");
+        eprintln!("Would serve the workbench {source} on 127.0.0.1:{port}");
         return Ok(());
     }
     tokio::runtime::Runtime::new()?.block_on(async move {
@@ -157,6 +169,7 @@ fn router(state: Server) -> Router {
         .route("/api/jobs/{id}/cancel", post(cancel_job))
         .route("/", get(index))
         .route("/assets/{*path}", get(asset))
+        .route("/licences.md", get(licences))
         .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
         .layer(middleware::from_fn_with_state(state.clone(), protect))
         .with_state(state)
@@ -203,40 +216,65 @@ async fn asset(State(state): State<Server>, WebPath(path): WebPath<String>) -> R
     state.frontend.response(&format!("assets/{path}"))
 }
 
-/// The built frontend, held in memory: `index.html` and the HTML, JavaScript
-/// and CSS directly under `assets/`. Nothing else in the directory is served.
+async fn licences(State(state): State<Server>) -> Response {
+    state.frontend.response(LICENCES)
+}
+
+/// The frontend `build.rs` found in `gui/dist` when this binary was built:
+/// `FILES` pairs each name with its bytes, and is empty if there was none.
+mod built_in {
+    include!(concat!(env!("OUT_DIR"), "/frontend.rs"));
+}
+
+/// The notices of the libraries bundled into the page, which the bundle
+/// itself drops. Vite writes them beside `index.html`.
+const LICENCES: &str = "licences.md";
+
+/// The built frontend, held in memory: `index.html`, the JavaScript and CSS
+/// directly under `assets/`, and the bundled libraries' licences. Nothing
+/// else in the build is served.
 struct Frontend {
-    files: std::collections::HashMap<String, (&'static str, Vec<u8>)>,
+    files: std::collections::HashMap<String, (&'static str, Bytes)>,
 }
 
 impl Frontend {
+    /// The frontend built into this binary.
+    fn built_in() -> Result<Self> {
+        if built_in::FILES.is_empty() {
+            bail!(
+                "this eps was built without the workbench frontend; pass --assets with a frontend build (npm --prefix gui run build makes gui/dist), or build eps again once gui/dist exists"
+            );
+        }
+        Self::from_files(
+            built_in::FILES
+                .iter()
+                .map(|&(name, bytes)| (name.to_owned(), Bytes::from_static(bytes))),
+        )
+    }
+
+    /// A frontend build in a directory, read once at startup.
     fn load(directory: &Path) -> Result<Self> {
         let directory = directory
             .canonicalize()
             .context("frontend directory not found; run npm ci && npm run build in gui/")?;
-        let index = directory.join("index.html");
-        if !index.is_file() {
-            bail!("frontend index.html not found; run npm run build in gui/");
-        }
-        let mut candidates = vec![("index.html".to_owned(), index)];
+        let mut candidates = vec!["index.html".to_owned(), LICENCES.to_owned()];
         if let Ok(entries) = fs::read_dir(directory.join("assets")) {
             for entry in entries.filter_map(|entry| entry.ok()) {
                 if let Ok(name) = entry.file_name().into_string() {
-                    candidates.push((format!("assets/{name}"), entry.path()));
+                    candidates.push(format!("assets/{name}"));
                 }
             }
         }
-        let mut files = std::collections::HashMap::new();
+        let mut files = Vec::new();
         let mut total = 0;
-        for (key, path) in candidates {
-            let content_type = match path.extension().and_then(|extension| extension.to_str()) {
-                Some("html") => "text/html; charset=utf-8",
-                Some("js") => "text/javascript; charset=utf-8",
-                Some("css") => "text/css; charset=utf-8",
-                _ => continue,
-            };
+        for key in candidates {
+            if content_type(&key).is_none() {
+                continue;
+            }
             // Symlinks out of the frontend directory are not followed.
-            let path = path.canonicalize()?;
+            let Ok(path) = directory.join(&key).canonicalize() else {
+                continue;
+            };
             if !path.starts_with(&directory) || !path.is_file() {
                 continue;
             }
@@ -247,7 +285,18 @@ impl Frontend {
                     directory.display()
                 );
             }
-            files.insert(key, (content_type, fs::read(&path)?));
+            files.push((key, Bytes::from(fs::read(&path)?)));
+        }
+        Self::from_files(files)
+    }
+
+    fn from_files(files: impl IntoIterator<Item = (String, Bytes)>) -> Result<Self> {
+        let files: std::collections::HashMap<_, _> = files
+            .into_iter()
+            .filter_map(|(key, bytes)| Some((key.clone(), (content_type(&key)?, bytes))))
+            .collect();
+        if !files.contains_key("index.html") {
+            bail!("frontend index.html not found; run npm run build in gui/");
         }
         Ok(Self { files })
     }
@@ -259,6 +308,19 @@ impl Frontend {
             }
             None => StatusCode::NOT_FOUND.into_response(),
         }
+    }
+}
+
+/// The type a frontend file is served as, or `None` if it is not served.
+fn content_type(key: &str) -> Option<&'static str> {
+    if key == LICENCES {
+        return Some("text/plain; charset=utf-8");
+    }
+    match key.rsplit_once('.')?.1 {
+        "html" => Some("text/html; charset=utf-8"),
+        "js" => Some("text/javascript; charset=utf-8"),
+        "css" => Some("text/css; charset=utf-8"),
+        _ => None,
     }
 }
 
@@ -793,6 +855,35 @@ mod tests {
         assert!(authorised(&headers, &server, true));
         headers.insert(header::HOST, "attacker.example:1234".parse().unwrap());
         assert!(!authorised(&headers, &server, true));
+    }
+
+    #[test]
+    fn a_frontend_serves_its_page_scripts_styles_and_licences_only() {
+        let frontend = Frontend::from_files(
+            [
+                ("index.html", "page"),
+                ("assets/app.js", "script"),
+                ("assets/app.css", "style"),
+                ("assets/app.js.map", "source map"),
+                ("licences.md", "# Licenses"),
+                ("notes.md", "notes"),
+            ]
+            .map(|(key, text)| (key.to_owned(), Bytes::from_static(text.as_bytes()))),
+        )
+        .unwrap();
+        let served = |key: &str| frontend.files.get(key).map(|(kind, _)| *kind);
+        assert_eq!(served("index.html"), Some("text/html; charset=utf-8"));
+        assert_eq!(
+            served("assets/app.js"),
+            Some("text/javascript; charset=utf-8")
+        );
+        assert_eq!(served("assets/app.css"), Some("text/css; charset=utf-8"));
+        assert_eq!(served("licences.md"), Some("text/plain; charset=utf-8"));
+        assert_eq!(served("assets/app.js.map"), None);
+        assert_eq!(served("notes.md"), None);
+        let pageless =
+            Frontend::from_files([("assets/app.js".to_owned(), Bytes::from_static(b"script"))]);
+        assert!(pageless.is_err_and(|error| error.to_string().contains("index.html")));
     }
 
     #[test]

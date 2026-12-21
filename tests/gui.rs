@@ -35,13 +35,19 @@ impl Drop for Running {
 
 /// A running workbench, its root URL and its token.
 fn serve(config: &Path, assets: &Path, environment: &[(&str, &Path)]) -> (Running, String, String) {
-    let child = Command::new(cargo_bin!("eps"))
+    let mut command = Command::new(cargo_bin!("eps"));
+    command
         .arg("--config")
         .arg(config)
         .arg("gui")
         .arg("--assets")
         .arg(assets)
-        .envs(environment.iter().copied())
+        .envs(environment.iter().copied());
+    launch(command)
+}
+
+fn launch(mut command: Command) -> (Running, String, String) {
+    let child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -78,6 +84,8 @@ fn gui_serves_only_authenticated_read_only_workspace_data() {
     std::fs::create_dir_all(assets.join("assets")).unwrap();
     std::fs::write(assets.join("index.html"), "<h1>Workbench</h1>").unwrap();
     std::fs::write(assets.join("assets/app.js"), "console.log('fixture');").unwrap();
+    std::fs::write(assets.join("licences.md"), "# Licenses").unwrap();
+    std::fs::write(assets.join("notes.md"), "not part of the page").unwrap();
     let episode = temp.path().join("episodes/in-planning/2026.11.23-fixture");
     std::fs::create_dir_all(&episode).unwrap();
     // Missing records must stay visible on the board.
@@ -159,6 +167,20 @@ fn gui_serves_only_authenticated_read_only_workspace_data() {
     let served = client.get(format!("{base}assets/app.js")).send().unwrap();
     assert_eq!(served.status(), 200);
     assert_eq!(served.text().unwrap(), "console.log('fixture');");
+    let licences = client.get(format!("{base}licences.md")).send().unwrap();
+    assert_eq!(licences.status(), 200);
+    assert_eq!(
+        licences.headers()["content-type"],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}notes.md"))
+            .send()
+            .unwrap()
+            .status(),
+        404
+    );
     assert_eq!(
         client
             .get(format!("{base}assets/new.js"))
@@ -193,6 +215,70 @@ fn gui_serves_only_authenticated_read_only_workspace_data() {
             .contains("Workbench")
     );
     assert!(!episode.join("2026.11.23-fixture.episode-data.md").exists());
+}
+
+/// Without --assets, `eps gui` serves the frontend built into it. A build
+/// made without gui/dist says how to get one instead; a build made with
+/// EPS_REQUIRE_FRONTEND=1, as CI and the release workflows make it, must
+/// serve the page, everything the page loads and the bundled licences.
+#[test]
+fn gui_serves_the_frontend_built_into_eps() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("eps.toml");
+    std::fs::write(
+        &config,
+        "[channel]\nid='fixture'\nname='Fixture channel'\ntimezone='Europe/London'\n",
+    )
+    .unwrap();
+    let plan = Command::new(cargo_bin!("eps"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--dry-run")
+        .arg("gui")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&plan.stderr);
+    if !plan.status.success() {
+        assert_ne!(
+            std::env::var("EPS_REQUIRE_FRONTEND").as_deref(),
+            Ok("1"),
+            "this build was to have the frontend: {said}"
+        );
+        assert!(
+            said.contains("built without the workbench frontend") && said.contains("--assets"),
+            "{said}"
+        );
+        return;
+    }
+    assert!(
+        said.contains("Would serve the workbench built into eps"),
+        "{said}"
+    );
+    let mut command = Command::new(cargo_bin!("eps"));
+    command.arg("--config").arg(&config).arg("gui");
+    let (_server, root, _token) = launch(command);
+    let client = client();
+    let page = client.get(&root).send().unwrap();
+    assert_eq!(page.status(), 200);
+    assert_eq!(page.headers()["content-type"], "text/html; charset=utf-8");
+    let page = page.text().unwrap();
+    let loaded: Vec<&str> = page
+        .split('"')
+        .filter(|part| part.starts_with("/assets/"))
+        .collect();
+    assert!(loaded.iter().any(|path| path.ends_with(".js")), "{page}");
+    assert!(loaded.iter().any(|path| path.ends_with(".css")), "{page}");
+    for path in loaded {
+        let response = client.get(format!("{root}{}", &path[1..])).send().unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+    }
+    let licences = client
+        .get(format!("{root}licences.md"))
+        .send()
+        .unwrap()
+        .text()
+        .unwrap();
+    assert!(licences.contains("## react - "), "{licences}");
 }
 
 #[test]
