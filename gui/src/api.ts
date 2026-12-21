@@ -72,7 +72,7 @@ export interface Entry {
 }
 
 /** Must match `API_VERSION` in src/gui.rs. */
-export const API_VERSION = 5;
+export const API_VERSION = 6;
 
 export type Safety = 'read_only' | 'local_write' | 'remote_write' | 'destructive_local';
 
@@ -191,7 +191,8 @@ export type Action =
   | { action: 'audio_process'; episode: string; source: string }
   | { action: 'metadata_social'; episode: string; task: string; replace: boolean }
   | { action: 'metadata_archive'; episode: string; archive: string; replace: boolean }
-  | { action: 'episode_mark_posted'; episode: string; destination: string; url: string };
+  | { action: 'episode_mark_posted'; episode: string; destination: string; url: string }
+  | { action: 'episode_rename'; episode: string; title?: string; date?: string };
 
 /** What `episode new` creates, from its JSON output. */
 export interface NewEpisodePlan {
@@ -240,11 +241,29 @@ export interface ArchiveDraft {
   content: string;
 }
 
+/** One edit to a document: a field's new value, or a changed line. */
+export interface Change { section: string | null; label: string; from: string; to: string; line: number }
+
 /** The edits a record update makes, from its JSON output. */
 export interface RecordUpdate {
   metadata_path: string;
   applied: boolean;
-  changes: { section: string | null; label: string; from: string; to: string; line: number }[];
+  changes: Change[];
+}
+
+/** What `episode rename` moves and edits, from its JSON output. */
+export interface RenamePlan {
+  base: string;
+  new_base: string;
+  episode_path: string;
+  new_episode_path: string;
+  title: string | null;
+  date: string | null;
+  /** Paths inside the episode folder, before and after. */
+  renames: { from: string; to: string }[];
+  edits: { path: string; changes: Change[] }[];
+  warnings: string[];
+  applied: boolean;
 }
 
 /** An action's dry run: its command line and what it would do. */

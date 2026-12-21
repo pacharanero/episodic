@@ -56,7 +56,7 @@ const FRONTEND_LIMIT: u64 = 32 * 1024 * 1024;
 /// The shape of `/api/workspace`. The page checks it, so a page from one
 /// build talking to a server from another says so instead of failing to
 /// render. Increase it whenever a field the page relies on changes.
-pub const API_VERSION: u32 = 5;
+pub const API_VERSION: u32 = 6;
 
 /// Text artefacts that can be previewed, by kind and file suffix.
 const PREVIEWS: &[(&str, &str)] = &[

@@ -103,6 +103,8 @@ main { padding: 24px; min-height: 65vh; }
 .first-comment { margin-top: 12px; }
 .record-post { margin-top: 12px; }
 .action-note { margin: 0; overflow-wrap: anywhere; }
+.warnings { padding-left: 20px; }
+.warnings li + li { margin-top: 4px; }
 .routing { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .thumbnail-large { aspect-ratio: 16 / 9; max-width: 640px; border: 1px solid var(--border); border-radius: 4px; }
 .frames { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }

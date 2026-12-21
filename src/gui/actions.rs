@@ -58,6 +58,15 @@ pub enum Action {
         destination: String,
         url: String,
     },
+    /// `episode rename`: a new title, a new date, or both. The page sends
+    /// only what it changed.
+    EpisodeRename {
+        episode: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        date: Option<String>,
+    },
 }
 
 /// Each action's name and the registry command it runs.
@@ -67,6 +76,7 @@ const COMMANDS: &[(&str, &[&str])] = &[
     ("metadata_social", &["metadata", "social"]),
     ("metadata_archive", &["metadata", "archive"]),
     ("episode_mark_posted", &["episode", "mark-posted"]),
+    ("episode_rename", &["episode", "rename"]),
 ];
 
 /// An action the page can offer, with the safety class it shows beside it.
@@ -116,6 +126,7 @@ impl Action {
             Self::MetadataSocial { .. } => "metadata_social",
             Self::MetadataArchive { .. } => "metadata_archive",
             Self::EpisodeMarkPosted { .. } => "episode_mark_posted",
+            Self::EpisodeRename { .. } => "episode_rename",
         }
     }
 
@@ -281,6 +292,41 @@ impl Action {
                     Some(section),
                 )
             }
+            Self::EpisodeRename {
+                episode,
+                title,
+                date,
+            } => {
+                let folder = locate(config, episode).context("episode not found")?;
+                let title = title.as_deref().map(str::trim).filter(|t| !t.is_empty());
+                let date = date.as_deref().map(str::trim).filter(|d| !d.is_empty());
+                for (name, value) in [("Title", title), ("Date", date)] {
+                    if value.is_some_and(|value| value.chars().count() > TEXT_LIMIT) {
+                        bail!("{name} is longer than {TEXT_LIMIT} characters");
+                    }
+                }
+                // One argument each, so typed text is never read as an option.
+                let mut arguments = Vec::new();
+                if let Some(title) = title {
+                    arguments.push(OsString::from(format!("--title={title}")));
+                }
+                if let Some(date) = date {
+                    arguments.push(OsString::from(format!("--date={date}")));
+                }
+                let label = match (title, date) {
+                    (Some(title), _) => format!("Rename to {title}"),
+                    (None, Some(date)) => format!("Change the date to {date}"),
+                    (None, None) => bail!("Enter a new title or date"),
+                };
+                arguments.extend(["--".into(), folder.into()]);
+                (
+                    arguments,
+                    format!("episode:{episode}"),
+                    Some(episode.clone()),
+                    label,
+                    None,
+                )
+            }
         };
         Ok(Resolved {
             action,
@@ -332,6 +378,8 @@ mod tests {
             r#"{"action":"metadata_social","episode":"e","task":"x-draft"}"#,
             r#"{"action":"metadata_archive","episode":"e","archive":"forum","replace":true}"#,
             r#"{"action":"episode_mark_posted","episode":"e","destination":"X","url":"https://x.com/a"}"#,
+            r#"{"action":"episode_rename","episode":"e","title":"T"}"#,
+            r#"{"action":"episode_rename","episode":"e","date":"2026-12-22"}"#,
         ] {
             assert!(parse(accepted).is_ok(), "refused {accepted}");
         }
@@ -343,9 +391,82 @@ mod tests {
             r#"{"action":"metadata_social","episode":"e","task":"x-draft","force":true}"#,
             r#"{"action":"metadata_social","episode":"e","task":"x-draft","transcript":"/etc/passwd"}"#,
             r#"{"action":"episode_mark_posted","episode":"e","destination":"X","url":"https://x.com/a","date":"2026-12-21"}"#,
+            r#"{"action":"episode_rename","episode":"e","title":"T","folder":"/tmp/x"}"#,
         ] {
             assert!(parse(refused).is_err(), "accepted {refused}");
         }
+    }
+
+    #[test]
+    fn renaming_passes_only_what_changed_as_single_arguments() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("eps.toml");
+        fs::write(
+            &config,
+            "[channel]\nid='t'\nname='T'\ntimezone='Europe/London'\n",
+        )
+        .unwrap();
+        let base = "2026.12.21-example";
+        let folder = temp.path().join("episodes/in-planning").join(base);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join(format!("{base}.episode-data.md")),
+            "- **Title**: T\n",
+        )
+        .unwrap();
+        let folder = folder.canonicalize().unwrap();
+
+        let rename = |title: Option<&str>, date: Option<&str>| Action::EpisodeRename {
+            episode: base.to_owned(),
+            title: title.map(str::to_owned),
+            date: date.map(str::to_owned),
+        };
+        let resolved = rename(Some(" --force "), None).resolve(&config).unwrap();
+        assert_eq!(
+            resolved.arguments,
+            [
+                OsString::from("--title=--force"),
+                "--".into(),
+                folder.clone().into_os_string()
+            ]
+        );
+        assert_eq!(
+            (resolved.label.as_str(), resolved.queue.as_str()),
+            ("Rename to --force", "episode:2026.12.21-example")
+        );
+        let resolved = rename(Some(""), Some("2026-12-22"))
+            .resolve(&config)
+            .unwrap();
+        assert_eq!(
+            resolved.arguments,
+            [
+                OsString::from("--date=2026-12-22"),
+                "--".into(),
+                folder.into_os_string()
+            ]
+        );
+        assert_eq!(resolved.label, "Change the date to 2026-12-22");
+
+        let long = "x".repeat(TEXT_LIMIT + 1);
+        for (title, date) in [
+            (None, None),
+            (Some(" "), Some("")),
+            (Some(long.as_str()), None),
+        ] {
+            assert!(
+                rename(title, date).resolve(&config).is_err(),
+                "accepted {title:?} {date:?}"
+            );
+        }
+        assert!(
+            Action::EpisodeRename {
+                episode: "../in-planning".to_owned(),
+                title: Some("T".to_owned()),
+                date: None,
+            }
+            .resolve(&config)
+            .is_err()
+        );
     }
 
     #[test]

@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Alert, Button, Group, Modal, Radio, TextInput } from '@mantine/core';
 import { Eye, Play, RotateCcw } from 'lucide-react';
-import { FINISHED, planAction, startJob, type Action, type Entry, type Job, type NewEpisodePlan, type Plan, type Safety } from './api';
+import { FINISHED, planAction, startJob, type Action, type Entry, type Job, type NewEpisodePlan, type Plan, type RenamePlan, type Safety } from './api';
 import { formatBytes, formatDateTime, messageOf } from './format';
 import { CommandLine, JobStatus, SafetyLabel, useJobs } from './jobs';
-import { isSkipped, PlanSummary } from './summaries';
+import { isSkipped, PlanSummary, RenameWarnings } from './summaries';
 
 /** Longest title or guest name the server accepts. */
 const TEXT_LIMIT = 300;
@@ -143,6 +143,41 @@ function NewEpisodeForm({ close, open, safety }: { close: () => void; open: (pat
         <Button variant="default" onClick={() => { open((job.result as NewEpisodePlan).episode_path); close(); }}>Open episode</Button>
         <Button variant="subtle" onClick={close}>Close</Button>
       </Group>} />
+  </form>;
+}
+
+export function RenameDialog({ item, close, safety }: { item: Entry | null; close: () => void; safety: Safety }) {
+  return <Modal opened={item !== null} onClose={close} title="Rename episode" size="lg">
+    {item && <RenameForm item={item} close={close} safety={safety} />}
+  </Modal>;
+}
+
+/**
+ * A new title, a new date, or both. Only what changed is sent, so changing
+ * the date alone keeps the folder's slug even where it no longer matches
+ * the title.
+ */
+function RenameForm({ item, close, safety }: { item: Entry; close: () => void; safety: Safety }) {
+  const base = item.report?.base ?? item.entry.base;
+  const currentTitle = item.report?.fields.title ?? '';
+  const currentDate = item.entry.date ?? '';
+  const [title, setTitle] = useState(currentTitle);
+  const [date, setDate] = useState(currentDate);
+  const newTitle = title.trim() && title.trim() !== currentTitle ? title.trim() : undefined;
+  const newDate = date && date !== currentDate ? date : undefined;
+  const action: Action | null = newTitle || newDate
+    ? { action: 'episode_rename', episode: base, ...(newTitle ? { title: newTitle } : {}), ...(newDate ? { date: newDate } : {}) }
+    : null;
+  const flow = useActionFlow(action);
+  const planned = flow.step.kind === 'planned' || flow.step.kind === 'starting' ? flow.step.plan.plan as RenamePlan : null;
+  return <form className="action-form" onSubmit={event => { event.preventDefault(); void flow.preview(); }}>
+    <p>The folder and the files named for the episode take the new name, and the record and show notes follow. Nothing changes on YouTube.</p>
+    <TextInput label="Title" required maxLength={TEXT_LIMIT} value={title} disabled={flow.locked} onChange={event => setTitle(event.currentTarget.value)} />
+    <TextInput type="date" label="Episode date" required value={date} disabled={flow.locked} onChange={event => setDate(event.currentTarget.value)} />
+    <ActionControls flow={flow} submit previewLabel="Preview" runLabel="Rename episode" cancelLabel="Cancel" safety={safety}
+      incomplete="Change the title or the date to preview the rename."
+      note={planned && <RenameWarnings rename={planned} />}
+      done={() => <Group gap="sm"><Button variant="subtle" onClick={close}>Close</Button></Group>} />
   </form>;
 }
 

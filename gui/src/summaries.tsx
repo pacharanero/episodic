@@ -1,4 +1,4 @@
-import type { ArchiveDraft, Job, MediaPlan, NewEpisodePlan, Plan, RecordUpdate, SocialDraft } from './api';
+import type { ArchiveDraft, Change, Job, MediaPlan, NewEpisodePlan, Plan, RecordUpdate, RenamePlan, SocialDraft } from './api';
 import { fileName, formatBytes } from './format';
 
 /** True when the dry run found the work already done. */
@@ -8,8 +8,41 @@ export function isSkipped(plan: Plan): boolean {
     case 'metadata_social': return (plan.plan as SocialDraft).skipped;
     case 'metadata_archive': return (plan.plan as ArchiveDraft).skipped;
     case 'episode_mark_posted': return (plan.plan as RecordUpdate).changes.length === 0;
+    case 'episode_rename': return !renames(plan.plan as RenamePlan);
     default: return false;
   }
+}
+
+function renames(rename: RenamePlan): boolean {
+  return rename.new_base !== rename.base || rename.edits.length > 0;
+}
+
+/** The documents a rename edits, by what they are rather than their file names. */
+function documentName(path: string, base: string): string {
+  const name = fileName(path);
+  if (name === `${base}.episode-data.md`) return 'the episode record';
+  if (name === `${base}.md`) return 'the show notes';
+  if (name === `${base}.thumbnail.svg`) return 'the thumbnail, which links to its frame';
+  return name;
+}
+
+/** What a rename's warnings ask a person to do. */
+export function RenameWarnings({ rename }: { rename: RenamePlan }) {
+  if (rename.warnings.length === 0) return null;
+  return <ul className="action-note warnings">
+    {rename.warnings.map(warning => <li key={warning} className="status" data-status="warning">{warning}</li>)}
+  </ul>;
+}
+
+/** A value from the record, with its `code spans` set as code, as the record would render. */
+function RecordText({ value }: { value: string }) {
+  const parts = value.split('`');
+  if (parts.length < 3 || parts.length % 2 === 0) return <>{value}</>;
+  return <>{parts.map((part, index) => (index % 2 === 1 ? <span key={index} className="path">{part}</span> : part))}</>;
+}
+
+function RenameEdit({ item }: { item: Change }) {
+  return <li><strong>{item.label}</strong>: <RecordText value={item.to} /> <span className="muted">(was <RecordText value={item.from} />)</span></li>;
 }
 
 /** One record edit in words: a field's new value, or a section added. */
@@ -61,6 +94,24 @@ export function PlanSummary({ plan }: { plan: Plan }) {
         <ul className="plan-files">{update.changes.map(item => <li key={`${item.line}:${item.label}`}>{change(item)}</li>)}</ul>
       </>;
     }
+    case 'episode_rename': {
+      const rename = plan.plan as RenamePlan;
+      if (!renames(rename)) return <p>Nothing to change: the episode already has this title and date.</p>;
+      const files = rename.renames.length;
+      return <>
+        {rename.new_base !== rename.base && <>
+          <p>Renames the folder to <span className="path">{rename.new_base}</span>, and the {files === 1 ? 'file' : `${files} files`} in it named for the episode.</p>
+          <details className="disclosure">
+            <summary>Names before and after</summary>
+            <ul className="plan-files">{rename.renames.map(item => <li key={item.from}><span className="path">{item.from}</span> → <span className="path">{item.to}</span></li>)}</ul>
+          </details>
+        </>}
+        {rename.edits.map(edit => <div key={edit.path}>
+          <p>Updates {documentName(edit.path, rename.new_base)}:</p>
+          <ul className="plan-files">{edit.changes.map(item => <RenameEdit key={`${item.line}:${item.label}`} item={item} />)}</ul>
+        </div>)}
+      </>;
+    }
     default: {
       const media = plan.plan as MediaPlan;
       if (media.skipped) {
@@ -103,6 +154,15 @@ export function ResultSummary({ job }: { job: Job }) {
     case 'episode_mark_posted': {
       const update = job.result as RecordUpdate;
       return <p>{update.changes.length === 0 ? 'The record already had this post.' : 'Recorded the post.'}</p>;
+    }
+    case 'episode_rename': {
+      const rename = job.result as RenamePlan;
+      return <>
+        <p>{rename.new_base !== rename.base
+          ? <>Renamed to <span className="path">{rename.new_base}</span>.</>
+          : renames(rename) ? 'Updated the title.' : 'Nothing needed changing.'}</p>
+        <RenameWarnings rename={rename} />
+      </>;
     }
     default: {
       const media = job.result as MediaPlan;

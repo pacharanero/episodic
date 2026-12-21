@@ -5,8 +5,8 @@ import { Plus, RefreshCw, Settings, Search } from 'lucide-react';
 import '@mantine/core/styles.css';
 import './style.css';
 import { cssVariables, theme } from './theme';
-import { loadFingerprint, loadWorkspace, thumbnailPath, type Entry, type Workspace } from './api';
-import { NewEpisodeDialog, safetyOf } from './actions';
+import { loadFingerprint, loadWorkspace, thumbnailPath, type Entry, type Job, type RenamePlan, type Workspace } from './api';
+import { NewEpisodeDialog, RenameDialog, safetyOf } from './actions';
 import { AuthImage, IconLink, MilestoneStrip, milestoneSummary } from './components';
 import { EpisodeView } from './episode';
 import { JobsButton, JobsDrawer, JobsProvider } from './jobs';
@@ -43,6 +43,10 @@ function App() {
   const [showChannel, setShowChannel] = useState(false);
   const [showJobs, setShowJobs] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [renaming, setRenaming] = useState<Entry | null>(null);
+  // The new name of the episode on view, once a rename of it succeeds.
+  const [follow, setFollow] = useState<string | null>(null);
+  const viewing = useRef<string | null>(null);
   const request = useRef<AbortController | null>(null);
   const fingerprint = useRef<string | null>(null);
   const refresh = useCallback(async () => {
@@ -76,8 +80,14 @@ function App() {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
-  // A job changes files; show them now rather than at the next poll.
-  const jobFinished = useCallback(() => { void refresh(); }, [refresh]);
+  // A job changes files; show them now rather than at the next poll. A
+  // renamed episode stays on view under its new name.
+  const jobFinished = useCallback((job: Job) => {
+    if (job.action === 'episode_rename' && job.state === 'succeeded' && job.result && job.episode === viewing.current) {
+      setFollow((job.result as RenamePlan).new_base);
+    }
+    void refresh();
+  }, [refresh]);
   const openEpisode = (base: string) => {
     const found = workspace?.episodes.find(item => item.entry.base === base);
     if (!found) return void refresh();
@@ -86,6 +96,17 @@ function App() {
   };
 
   const episode = workspace?.episodes.find(item => item.entry.path === selected);
+  // Kept while the episode is missing, which is how a rename first looks.
+  useEffect(() => {
+    if (episode) viewing.current = episode.entry.base;
+    else if (selected === null) viewing.current = null;
+  }, [episode, selected]);
+  useEffect(() => {
+    const found = follow && workspace?.episodes.find(item => item.entry.base === follow);
+    if (!found) return;
+    setSelected(found.entry.path);
+    setFollow(null);
+  }, [follow, workspace]);
   return <JobsProvider onFinished={jobFinished}>
     <a className="skip" href="#main">Skip to episodes</a>
     <header>
@@ -120,8 +141,8 @@ function App() {
           </section>;
         })}</div>}
       </>}
-      {episode && workspace && <EpisodeView item={episode} back={() => setSelected(null)} actions={workspace.actions} />}
-      {selected && workspace && !episode && (busy
+      {episode && workspace && <EpisodeView item={episode} back={() => setSelected(null)} rename={() => setRenaming(episode)} actions={workspace.actions} />}
+      {selected && workspace && !episode && (busy || follow
         ? <p role="status">Reading episode folders…</p>
         : <p role="status">That episode has moved or disappeared. <Button variant="subtle" onClick={() => setSelected(null)}>Return to episodes</Button></p>)}
     </main>
@@ -131,6 +152,7 @@ function App() {
     </footer>
     <JobsDrawer opened={showJobs} close={() => setShowJobs(false)} openEpisode={openEpisode} />
     {workspace && <NewEpisodeDialog opened={creating} close={() => setCreating(false)} open={path => setSelected(path)} safety={safetyOf(workspace.actions, 'episode_new')} />}
+    {workspace && <RenameDialog item={renaming} close={() => setRenaming(null)} safety={safetyOf(workspace.actions, 'episode_rename')} />}
     <Modal opened={showChannel} onClose={() => setShowChannel(false)} title="Channel model routing" size="xl">
       <p>Configured models, not verified availability. Routing changes remain an eps.toml edit.</p>
       <ScrollArea><Table><Table.Thead><Table.Tr><Table.Th>Task</Table.Th><Table.Th>Profile</Table.Th><Table.Th>Provider</Table.Th><Table.Th>Model</Table.Th></Table.Tr></Table.Thead><Table.Tbody>

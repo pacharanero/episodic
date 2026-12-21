@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, CopyButton, Drawer, Group } from '@mantine/core';
 import { Check, CircleStop, Copy, ListChecks } from 'lucide-react';
-import { cancelJob, FINISHED, loadJobLog, loadJobs, type Job, type JobState, type NewEpisodePlan, type Safety } from './api';
+import { cancelJob, FINISHED, loadJobLog, loadJobs, type Job, type JobState, type NewEpisodePlan, type RenamePlan, type Safety } from './api';
 import { formatDuration, formatTime, messageOf } from './format';
 import { ResultSummary } from './summaries';
 
@@ -180,8 +180,9 @@ export function JobsButton({ open }: { open: () => void }) {
   </Button>;
 }
 
-/** The episode a job worked on, including one it created. */
+/** The episode a job worked on, including one it created or renamed. */
 function episodeOf(job: Job): string | null {
+  if (job.action === 'episode_rename' && job.state === 'succeeded' && job.result) return (job.result as RenamePlan).new_base;
   if (job.episode) return job.episode;
   if (job.action === 'episode_new' && job.state === 'succeeded' && job.result) return (job.result as NewEpisodePlan).base;
   return null;

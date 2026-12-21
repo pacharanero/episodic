@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, CopyButton, Group, Modal, ScrollArea, Table, TextInput, Title } from '@mantine/core';
-import { ArrowLeft, Check, ClipboardCopy, Copy, ExternalLink, Eye, FolderOpen, Link2 } from 'lucide-react';
+import { ArrowLeft, Check, ClipboardCopy, Copy, ExternalLink, Eye, FolderOpen, Link2, PencilLine } from 'lucide-react';
 import { FINISHED, framePath, loadPreview, thumbnailPath, type Action, type Drafting, type Entry, type Job, type Link, type Preview, type Publicity, type Safety, type Workspace } from './api';
 import { ActionControls, safetyOf, UploadMasterSection, useActionFlow } from './actions';
 import { AuthImage, IconLink, LabelledLink, MilestoneList, milestoneSummary } from './components';
@@ -24,7 +24,7 @@ const ARTEFACT_LABELS: Record<string, string> = {
   thumbnail: 'Thumbnail',
 };
 
-export function EpisodeView({ item, back, actions }: { item: Entry; back: () => void; actions: Actions }) {
+export function EpisodeView({ item, back, rename, actions }: { item: Entry; back: () => void; rename: () => void; actions: Actions }) {
   const report = item.report;
   const heading = useRef<HTMLHeadingElement>(null);
   const [preview, setPreview] = useState<{ kind: string; label: string } | null>(null);
@@ -42,7 +42,10 @@ export function EpisodeView({ item, back, actions }: { item: Entry; back: () => 
         <Title order={2} tabIndex={-1} ref={heading}>{title}</Title>
         <p><span className="stage-label" data-stage={item.entry.stage}>{item.entry.stage}</span> · {item.entry.date}{report?.fields.guest && ` · ${report.fields.guest}`}</p>
       </div>
-      {item.links.youtube.length > 0 && <Group gap="xs">{item.links.youtube.map(link => <IconLink key={link.url} link={link} size="xl" />)}</Group>}
+      <Group gap="xs">
+        {report && <Button variant="default" leftSection={<PencilLine size={16} />} onClick={rename}>Rename</Button>}
+        {item.links.youtube.map(link => <IconLink key={link.url} link={link} size="xl" />)}
+      </Group>
     </div>
     <p className="path-row"><FolderOpen size={14} aria-hidden="true" /> <span className="path">{item.entry.path}</span>
       <CopyButton value={item.entry.path}>{({ copied, copy }) =>

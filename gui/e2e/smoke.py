@@ -342,6 +342,34 @@ episode_link = 'first-comment'
             assert_colour_contrast()
             page.screenshot(path=str(CAPTURES / "jobs.png"))
             page.keyboard.press("Escape")
+
+            # Renaming: the dry run lists every name it changes, warns about
+            # an editor project whose links the rename breaks, and the
+            # episode stays on view under its new name.
+            planned = created()[0]
+            (planned / f"{planned.name}.kdenlive").write_text(f'<producer resource="{planned.name}.mp4"/>\n')
+            page.get_by_role("button", name="Rename", exact=True).click()
+            dialog = page.get_by_role("dialog", name="Rename episode")
+            assert dialog.get_by_role("button", name="Preview").is_disabled(), "nothing changed yet"
+            dialog.get_by_label("Title").fill("Rural health records in practice")
+            dialog.get_by_label("Title").press("Enter")
+            dialog.get_by_text("Dry run").wait_for()
+            dialog.get_by_text("Names before and after").click()
+            renamed = workspace / "episodes/in-planning/2026.12.21-rural-health-records-in-practice"
+            assert not renamed.exists(), "a preview must not rename anything"
+            assert_colour_contrast()
+            page.screenshot(path=str(CAPTURES / "rename.png"))
+            dialog.get_by_text("relink them in the editor", exact=False).wait_for()
+            dialog.get_by_role("button", name="Rename episode").scroll_into_view_if_needed()
+            page.screenshot(path=str(CAPTURES / "rename-warning.png"))
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "rename dialog overflows on a phone"
+            page.set_viewport_size({"width": 1440, "height": 900})
+            dialog.get_by_role("button", name="Rename episode").click()
+            dialog.get_by_text("Done", exact=True).wait_for()
+            assert renamed.is_dir()
+            dialog.locator(".action-flow").get_by_role("button", name="Close").click()
+            page.get_by_role("heading", name="Rural health records in practice").wait_for()
             page.get_by_role("button", name="Episodes", exact=True).click()
 
             # Publicity: posts drafted into the record after a dry run that

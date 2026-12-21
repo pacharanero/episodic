@@ -140,7 +140,7 @@ fn gui_serves_only_authenticated_read_only_workspace_data() {
             .status(),
         404
     );
-    assert_eq!(value["api_version"], 5);
+    assert_eq!(value["api_version"], 6);
     assert_eq!(
         value["actions"],
         json!([
@@ -149,6 +149,7 @@ fn gui_serves_only_authenticated_read_only_workspace_data() {
             { "action": "metadata_social", "command": "metadata/social", "safety": "local_write" },
             { "action": "metadata_archive", "command": "metadata/archive", "safety": "local_write" },
             { "action": "episode_mark_posted", "command": "episode/mark-posted", "safety": "local_write" },
+            { "action": "episode_rename", "command": "episode/rename", "safety": "local_write" },
         ])
     );
     // A rebuild of the frontend while the server runs must not reach it: a
@@ -600,6 +601,108 @@ fn gui_runs_typed_local_actions_as_jobs_after_a_dry_run() {
     std::thread::sleep(Duration::from_millis(2500).saturating_sub(last_start.elapsed()));
     assert_eq!(markers(&marks, "survived-"), 0, "FFmpeg outlived its job");
     assert!(!output.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn gui_renames_an_episode_after_a_dry_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path();
+    let config = workspace.join("eps.toml");
+    std::fs::write(
+        &config,
+        "[channel]\nid='fixture'\nname='Fixture channel'\ntimezone='Europe/London'\n",
+    )
+    .unwrap();
+    let assets = workspace.join("frontend");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("index.html"), "<h1>Workbench</h1>").unwrap();
+    let base = "2026.11.23-fixture";
+    let episode = workspace.join("episodes/in-progress").join(base);
+    std::fs::create_dir_all(&episode).unwrap();
+    std::fs::write(
+        episode.join(format!("{base}.episode-data.md")),
+        format!(
+            "# Episode Data: Fixture\n\n- **Title**: Fixture\n- **Episode Date**: 2026-11-23\n- **Video File**: `{base}.mp4`\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(episode.join(format!("{base}.mp4")), "edited master").unwrap();
+    let (_server, root, token) = serve(&config, &assets, &[]);
+    let client = client();
+    let post = |path: &str, body: &Value| {
+        client
+            .post(format!("{root}{path}"))
+            .bearer_auth(&token)
+            .json(body)
+            .send()
+            .unwrap()
+    };
+    let bases = || -> Vec<String> {
+        let board: Value = client
+            .get(format!("{root}api/workspace"))
+            .bearer_auth(&token)
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        board["episodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["entry"]["base"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    for body in [
+        json!({ "action": "episode_rename", "episode": base }),
+        json!({ "action": "episode_rename", "episode": base, "title": " ", "date": "" }),
+        json!({ "action": "episode_rename", "episode": base, "title": "T", "force": true }),
+        json!({ "action": "episode_rename", "episode": "2026.11.23-missing", "title": "T" }),
+    ] {
+        assert_eq!(post("api/plan", &body).status(), 422, "{body}");
+    }
+
+    let rename = json!({
+        "action": "episode_rename",
+        "episode": base,
+        "title": "Rural fixture",
+        "date": "2026-11-30",
+    });
+    let new = "2026.11.30-rural-fixture";
+    let preview: Value = post("api/plan", &rename).json().unwrap();
+    assert_eq!(preview["safety"], "local_write", "{preview}");
+    assert_eq!(preview["label"], "Rename to Rural fixture");
+    assert_eq!(
+        (
+            preview["plan"]["new_base"].as_str(),
+            preview["plan"]["applied"].as_bool()
+        ),
+        (Some(new), Some(false))
+    );
+    assert!(episode.is_dir());
+    assert_eq!(bases(), [base]);
+
+    let response = post("api/jobs", &rename);
+    assert_eq!(response.status(), 202);
+    let id = response.json::<Value>().unwrap()["id"].as_u64().unwrap();
+    let detail = settle(&client, &root, &token, id);
+    assert_eq!(detail["job"]["state"], "succeeded", "{detail}");
+    // The job belongs to the episode it renamed; its result names the new base.
+    assert_eq!(detail["job"]["episode"], base);
+    assert_eq!(detail["job"]["result"]["new_base"], new);
+    assert!(!episode.exists());
+    let record = std::fs::read_to_string(
+        episode
+            .with_file_name(new)
+            .join(format!("{new}.episode-data.md")),
+    )
+    .unwrap();
+    assert!(
+        record.contains(&format!("- **Video File**: `{new}.mp4`\n")),
+        "{record}"
+    );
+    assert_eq!(bases(), [new]);
 }
 
 /// Answers every prompt with one post, keeping the prompt and a count of
