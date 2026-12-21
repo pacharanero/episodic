@@ -1,14 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Dr Marcus Baw and Koloki Ltd
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Read-only browser adapter. There is deliberately no generic command endpoint.
-//! Episode inspection, milestones and links use the same engine functions as
-//! `episode inspect` and `episode links`.
+//! Browser adapter for one channel workspace. Episode inspection, milestones
+//! and links use the same engine functions as `episode inspect` and
+//! `episode links`.
+//!
+//! There is deliberately no generic command endpoint. The page can ask only
+//! for the typed actions in [`actions`], each previewed with a dry run and
+//! then run as a job: a registry command in a child `eps` process ([`jobs`]).
 //!
 //! The only workspace files served are an episode's thumbnail, its frame
 //! candidates, a fixed set of text artefacts and its captions read as a
 //! transcript, each resolved by name inside one episode folder and refused if
 //! it resolves outside the episodes root. This is not a workspace file server.
+
+mod actions;
+mod jobs;
 
 use crate::{channel, episode, lifecycle, links, milestone, transcript};
 use anyhow::{Context, Result, bail};
@@ -19,11 +26,13 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::Serialize;
+use serde_json::json;
 use std::{
     collections::hash_map::DefaultHasher,
+    ffi::OsString,
     fs,
     hash::{Hash, Hasher},
     io::Read,
@@ -47,7 +56,7 @@ const FRONTEND_LIMIT: u64 = 32 * 1024 * 1024;
 /// The shape of `/api/workspace`. The page checks it, so a page from one
 /// build talking to a server from another says so instead of failing to
 /// render. Increase it whenever a field the page relies on changes.
-pub const API_VERSION: u32 = 3;
+pub const API_VERSION: u32 = 4;
 
 /// Text artefacts that can be previewed, by kind and file suffix.
 const PREVIEWS: &[(&str, &str)] = &[
@@ -70,6 +79,7 @@ struct Server {
     reads: Arc<Semaphore>,
     /// Single-file reads: queued, so a board of thumbnails loads in turn.
     files: Arc<Semaphore>,
+    jobs: jobs::Jobs,
 }
 
 pub fn run(config: Option<PathBuf>, assets: PathBuf, port: u16, dry_run: bool) -> Result<()> {
@@ -78,14 +88,17 @@ pub fn run(config: Option<PathBuf>, assets: PathBuf, port: u16, dry_run: bool) -
     // Loaded once: a server always serves the page it was started with, even
     // if gui/dist is rebuilt while it runs.
     let frontend = Arc::new(Frontend::load(&assets)?);
+    // Jobs run this same binary, as `eps mcp` does.
+    let executable = std::env::current_exe().context("could not locate the eps executable")?;
     if dry_run {
-        eprintln!("Would serve a read-only workbench on 127.0.0.1:{port}");
+        eprintln!("Would serve the workbench on 127.0.0.1:{port}");
         return Ok(());
     }
     tokio::runtime::Runtime::new()?.block_on(async move {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
         let authority = listener.local_addr()?.to_string();
         let token = uuid::Uuid::new_v4().simple().to_string();
+        let jobs = jobs::Jobs::new(executable);
         let state = Server {
             config,
             frontend,
@@ -93,12 +106,41 @@ pub fn run(config: Option<PathBuf>, assets: PathBuf, port: u16, dry_run: bool) -
             token: token.clone(),
             reads: Arc::new(Semaphore::new(3)),
             files: Arc::new(Semaphore::new(4)),
+            jobs: jobs.clone(),
         };
         println!("http://{authority}/#{token}");
-        eprintln!("Read-only workbench. Keep the URL private. Press Ctrl+C to stop.");
-        axum::serve(listener, router(state)).await?;
+        eprintln!(
+            "Workbench running. Local steps run only after a dry-run preview; nothing is uploaded or posted. Keep the URL private. Press Ctrl+C to stop."
+        );
+        axum::serve(listener, router(state))
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+        // Jobs run in their own process groups, out of reach of the
+        // terminal's Ctrl+C, so stop them here rather than orphan them.
+        jobs.shutdown().await;
         Ok(())
     })
+}
+
+async fn shutdown_signal() {
+    let interrupt = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = interrupt => {}
+        () = terminate => {}
+    }
 }
 
 fn router(state: Server) -> Router {
@@ -109,6 +151,10 @@ fn router(state: Server) -> Router {
         .route("/api/episodes/{base}/frames/{name}", get(frame))
         .route("/api/episodes/{base}/artefacts/{kind}", get(preview))
         .route("/api/episodes/{base}/transcript", get(transcript))
+        .route("/api/plan", post(plan))
+        .route("/api/jobs", get(list_jobs).post(start_job))
+        .route("/api/jobs/{id}", get(job_detail))
+        .route("/api/jobs/{id}/cancel", post(cancel_job))
         .route("/", get(index))
         .route("/assets/{*path}", get(asset))
         .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
@@ -223,6 +269,8 @@ struct Workspace {
     channel_links: Vec<links::Link>,
     stages: &'static [&'static str],
     models: Vec<Routing>,
+    /// What the page may run, with each command's safety class.
+    actions: Vec<actions::Available>,
     episodes: Vec<Entry>,
     fingerprint: String,
 }
@@ -245,6 +293,8 @@ struct Entry {
     /// Changes whenever the thumbnail file does, so the page refetches it
     /// only then. Absent when there is no thumbnail.
     thumbnail: Option<String>,
+    /// Media that can be processed into the upload master.
+    sources: Vec<milestone::MediaFile>,
 }
 
 async fn workspace(State(state): State<Server>) -> Response {
@@ -391,6 +441,106 @@ async fn transcript(State(state): State<Server>, WebPath(base): WebPath<String>)
     .await
 }
 
+/// A refusal the page can show: one sentence, in a JSON `error` field.
+fn refused(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": message.into() }))).into_response()
+}
+
+/// Check an action off the async runtime, since it reads the workspace.
+async fn resolve(
+    state: &Server,
+    action: actions::Action,
+) -> Result<actions::Resolved, (StatusCode, String)> {
+    let config = state.config.clone();
+    match tokio::task::spawn_blocking(move || action.resolve(&config)).await {
+        Ok(Ok(resolved)) => Ok(resolved),
+        Ok(Err(error)) => Err((StatusCode::UNPROCESSABLE_ENTITY, format!("{error:#}"))),
+        Err(_) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The request could not be checked.".to_owned(),
+        )),
+    }
+}
+
+/// The whole `eps` argument list for an action.
+fn invocation(config: &Path, resolved: &actions::Resolved, dry_run: bool) -> Vec<OsString> {
+    let mut arguments = vec![
+        OsString::from("--config"),
+        config.into(),
+        "--format".into(),
+        "json".into(),
+    ];
+    if dry_run {
+        arguments.push("--dry-run".into());
+    }
+    arguments.extend(resolved.command.iter().map(OsString::from));
+    arguments.extend(resolved.arguments.iter().cloned());
+    arguments
+}
+
+/// An action's dry run: what it would do, shown before it can be run.
+async fn plan(State(state): State<Server>, Json(action): Json<actions::Action>) -> Response {
+    let resolved = match resolve(&state, action).await {
+        Ok(resolved) => resolved,
+        Err((status, message)) => return refused(status, message),
+    };
+    match state
+        .jobs
+        .plan(&invocation(&state.config, &resolved, true))
+        .await
+    {
+        Ok(plan) => Json(json!({
+            "action": resolved.action,
+            "label": resolved.label,
+            "safety": resolved.safety,
+            "command": jobs::display(&invocation(&state.config, &resolved, false)),
+            "plan": plan,
+        }))
+        .into_response(),
+        Err(message) => refused(StatusCode::UNPROCESSABLE_ENTITY, message),
+    }
+}
+
+async fn start_job(State(state): State<Server>, Json(action): Json<actions::Action>) -> Response {
+    let resolved = match resolve(&state, action).await {
+        Ok(resolved) => resolved,
+        Err((status, message)) => return refused(status, message),
+    };
+    let spec = jobs::JobSpec {
+        action: resolved.action,
+        arguments: invocation(&state.config, &resolved, false),
+        label: resolved.label,
+        episode: resolved.episode,
+        queue: resolved.queue,
+    };
+    match state.jobs.submit(spec) {
+        Ok(id) => (StatusCode::ACCEPTED, Json(json!({ "id": id }))).into_response(),
+        Err(_) => refused(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many jobs are waiting. Let some finish, then try again.",
+        ),
+    }
+}
+
+async fn list_jobs(State(state): State<Server>) -> Response {
+    Json(json!({ "jobs": state.jobs.list() })).into_response()
+}
+
+async fn job_detail(State(state): State<Server>, WebPath(id): WebPath<u64>) -> Response {
+    match state.jobs.detail(id) {
+        Some((job, stderr)) => Json(json!({ "job": job, "stderr": stderr })).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn cancel_job(State(state): State<Server>, WebPath(id): WebPath<u64>) -> Response {
+    match state.jobs.cancel(id) {
+        Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(jobs::Refusal::NotFound) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => refused(StatusCode::CONFLICT, "That job has already finished."),
+    }
+}
+
 /// Run a blocking single-file read. Every failure is a plain 404, so the
 /// response never says whether a path exists outside what was asked for.
 async fn serve_file<F>(state: Server, read: F) -> Response
@@ -491,7 +641,7 @@ fn read_workspace(config_path: &Path) -> Result<Workspace> {
                 ),
             ),
         };
-        let (links, frames, thumbnail) = match &report {
+        let (links, frames, thumbnail, sources) = match &report {
             Some(report) => (
                 links::for_episode(&config, report).unwrap_or_default(),
                 milestone::frames(&report.episode_path, &report.base)
@@ -503,8 +653,9 @@ fn read_workspace(config_path: &Path) -> Result<Workspace> {
                         .episode_path
                         .join(format!("{}.thumbnail.png", report.base)),
                 ),
+                milestone::processing_sources(&report.episode_path, &report.base),
             ),
-            None => (links::EpisodeLinks::default(), Vec::new(), None),
+            None => (links::EpisodeLinks::default(), Vec::new(), None, Vec::new()),
         };
         entries.push(Entry {
             entry,
@@ -513,6 +664,7 @@ fn read_workspace(config_path: &Path) -> Result<Workspace> {
             links,
             frames,
             thumbnail,
+            sources,
         });
     }
     let mut models = Vec::new();
@@ -537,6 +689,7 @@ fn read_workspace(config_path: &Path) -> Result<Workspace> {
         channel_links,
         stages: lifecycle::STAGES,
         models,
+        actions: actions::available(),
         episodes: entries,
         fingerprint: workspace_fingerprint(config_path)?,
     })
@@ -616,6 +769,7 @@ mod tests {
             token: "secret".into(),
             reads: Arc::new(Semaphore::new(2)),
             files: Arc::new(Semaphore::new(2)),
+            jobs: jobs::Jobs::new(PathBuf::new()),
         };
         let mut headers = HeaderMap::new();
         assert!(!authorised(&headers, &server, false));

@@ -6,6 +6,7 @@
     "colorMeta": {
       "workbench-teal": { "role": "primary", "displayName": "Workbench teal", "tonalRamp": ["oklch(15% 0.02 175)", "oklch(27% 0.04 175)", "oklch(39% 0.06 175)", "oklch(51% 0.08 175)", "oklch(63% 0.09 175)", "oklch(75% 0.07 175)", "oklch(87% 0.04 175)", "oklch(95% 0.01 175)"] },
       "control-teal": { "role": "primary", "displayName": "Control teal", "tonalRamp": ["#087f5b", "#099268", "#0ca678", "#12b886", "#20c997", "#63e6be", "#96f2d7", "#e6fcf5"] },
+      "control-teal-tint": { "role": "primary", "displayName": "Control teal tint (subtle hover)", "tonalRamp": ["#087f5b", "#099268", "#0ca678", "#12b886", "#20c997", "#63e6be", "#96f2d7", "#e6fcf5"] },
       "surface": { "role": "neutral", "displayName": "Surface", "tonalRamp": ["oklch(15% 0 0)", "oklch(27% 0 0)", "oklch(39% 0 0)", "oklch(51% 0 0)", "oklch(63% 0 0)", "oklch(75% 0 0)", "oklch(87% 0 0)", "oklch(95% 0 0)"] },
       "canvas": { "role": "neutral", "displayName": "Canvas", "tonalRamp": ["oklch(15% .001 195)", "oklch(27% .002 195)", "oklch(39% .003 195)", "oklch(51% .003 195)", "oklch(63% .003 195)", "oklch(75% .003 195)", "oklch(87% .002 195)", "oklch(95% .001 195)"] },
       "text": { "role": "neutral", "displayName": "Text", "tonalRamp": ["oklch(15% 0 0)", "oklch(27% 0 0)", "oklch(39% 0 0)", "oklch(51% 0 0)", "oklch(63% 0 0)", "oklch(75% 0 0)", "oklch(87% 0 0)", "oklch(95% 0 0)"] },
@@ -45,7 +46,7 @@
       "refersTo": "button-subtle",
       "description": "Return from inspection to Episodes.",
       "html": "<button class=\"ds-return\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"m12 19-7-7 7-7M5 12h14\"/></svg>Episodes</button>",
-      "css": ".ds-return{display:inline-flex;align-items:center;gap:10px;height:36px;padding:0 18px;border:1px solid transparent;border-radius:4px;background:transparent;color:#087f5b;font:600 14px system-ui,sans-serif;cursor:pointer}.ds-return:hover{background:rgba(18,184,134,.12)}.ds-return:focus-visible{outline:3px solid #09695d;outline-offset:3px}.ds-return:active{transform:translateY(1px)}"
+      "css": ".ds-return{display:inline-flex;align-items:center;gap:10px;height:36px;padding:0 18px;border:1px solid transparent;border-radius:4px;background:transparent;color:#087f5b;font:600 14px system-ui,sans-serif;cursor:pointer}.ds-return:hover{background:#e6fcf5}.ds-return:focus-visible{outline:3px solid #09695d;outline-offset:3px}.ds-return:active{transform:translateY(1px)}"
     },
     {
       "name": "Episode search",
@@ -64,11 +65,12 @@
       "css": ".ds-episode{width:100%;text-align:left;border:1px solid var(--border,#cbd2d5);background:#fff;border-radius:4px;padding:16px;margin-bottom:12px;cursor:pointer;color:#000;font:16px/1.55 system-ui,sans-serif}.ds-episode>span,.ds-episode>strong{display:block;overflow-wrap:anywhere}.ds-episode strong{margin:6px 0}.ds-episode:hover{border-color:#09695d}.ds-episode:focus-visible{outline:3px solid #09695d;outline-offset:3px}.ds-muted{color:var(--muted,#52616b);font-size:14px}.ds-next{border-top:1px solid #e0e5e5;margin-top:12px;padding-top:10px;font-size:14px}"
     },
     {
-      "name": "Read-only badge",
-      "kind": "chip",
-      "description": "Informational Mantine outline badge, not an interactive chip.",
-      "html": "<span class=\"ds-badge\">Read-only preview</span>",
-      "css": ".ds-badge{display:inline-flex;align-items:center;height:20px;padding:0 10px;border:1px solid #868e96;border-radius:1000px;background:transparent;color:#868e96;font:700 12px/1 system-ui,sans-serif;letter-spacing:.25px;text-transform:uppercase}"
+      "name": "Run button with safety class",
+      "kind": "button",
+      "refersTo": "button-filled",
+      "description": "The one filled button in an action flow: the step that changes files, shown after its dry run, with the registry safety class beside it as a status label.",
+      "html": "<span class=\"ds-run\"><button class=\"ds-filled\">Create episode</button><span class=\"ds-safety\">Local write</span></span>",
+      "css": ".ds-run{display:inline-flex;align-items:center;gap:12px}.ds-filled{height:36px;padding:0 18px;border:1px solid transparent;border-radius:4px;background:#087f5b;color:#fff;font:600 14px system-ui,sans-serif;cursor:pointer}.ds-filled:hover{background:#099268}.ds-filled:focus-visible{outline:3px solid #09695d;outline-offset:3px}.ds-safety{padding:2px 6px;border-radius:4px;background:#edf3f9;color:#285c89;font:16px/1.55 system-ui,sans-serif}"
     },
     {
       "name": "Header identity",
@@ -80,10 +82,10 @@
   ],
   "narrative": {
     "northStar": "Production workbench",
-    "overview": "The existing browser workbench is compact and utilitarian. System typography, bordered episode buttons and familiar Mantine controls keep production records readable without decorative imagery. Teal identifies the product and some interactions; episode information carries the hierarchy.\n\nThis captures the current implementation, not a replacement identity. The descriptive direction was confirmed during documentation. Depth is recorded as observed, not imposed as a new doctrine. Sources are `gui/src/theme.ts`, `gui/src/style.css`, `gui/src/main.tsx` and the installed Mantine 9.8.2 defaults. Synthetic desktop, tablet, phone and reflow captures were regenerated with `python gui/e2e/smoke.py`; desktop, phone and episode captures were visually inspected. No UI code changed in this pass.",
+    "overview": "The existing browser workbench is compact and utilitarian. System typography, bordered episode buttons and familiar Mantine controls keep production records readable without decorative imagery. Teal identifies the product and some interactions; episode information carries the hierarchy.\n\nThis captures the current implementation, not a replacement identity. The descriptive direction was confirmed during documentation. Depth is recorded as observed, not imposed as a new doctrine. Sources are `gui/src/theme.ts`, `gui/src/style.css`, `gui/src/main.tsx` and the installed Mantine 9.8.2 defaults. Synthetic desktop, tablet, phone and reflow captures were regenerated with `python gui/e2e/smoke.py`; desktop, phone and episode captures were visually inspected. No UI code changed in this pass. Updated on 2026-12-21 for the first local steps (New episode, Upload master and Jobs), with those captures inspected too.",
     "keyCharacteristics": ["Compact controls and small corners.", "Plain text evidence, readable paths and restrained teal accents.", "A responsive lifecycle board with a separate inspection view."],
     "rules": [],
     "dos": ["Do retain the compact, utilitarian component character.", "Do use functional color names and distinguish authored tokens from Mantine defaults.", "Do preserve visible labels, native buttons and wrapping paths.", "Do keep stage, presence and verification meaning in text rather than color alone."],
-    "donts": ["Don't describe root declarations as effective body styles when Mantine overrides them.", "Don't invent a filled primary button, card shadow scale or custom animation system.", "Don't turn the current board layout or observed flatness into a global design doctrine.", "Don't present these synthetic browser checks as full accessibility conformance."]
+    "donts": ["Don't describe root declarations as effective body styles when Mantine overrides them.", "Don't add filled buttons beyond the one step in a flow that changes files, and don't invent a card shadow scale or custom animation system.", "Don't turn the current board layout or observed flatness into a global design doctrine.", "Don't present these synthetic browser checks as full accessibility conformance."]
   }
 }

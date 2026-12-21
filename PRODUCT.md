@@ -30,7 +30,7 @@ The workflow moves through planning, recording and editing, audio processing, tr
 
 ## Capabilities and constraints
 
-- The current GUI is a read-only development preview: lifecycle board, episode inspection, artefact presence, recorded YouTube links and configured model routing. Refresh rereads files. It cannot edit, move episodes, generate metadata or publish.
+- The current GUI is a development preview: lifecycle board, episode inspection, artefact presence, the transcript, recorded YouTube links, publicity links and configured model routing. It reloads when files change. It can create an episode and process audio into the upload master, each as a LocalWrite job after its dry run. It cannot move episodes, generate metadata or publish.
 - R33-R35 in `spec/gui.md` distinguish read-and-link work, local command execution and remote actions. Planned capabilities must not be presented as shipped.
 - Durable episode state stays in local files, configuration in `eps.toml`. Legacy Markdown records remain canonical while the future serialization decision is deferred (D1). Preserve unknown human-authored content.
 - YouTube is the only remote publication destination. Social drafts and human-operated compose links do not authorise posting or scheduling.

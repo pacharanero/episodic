@@ -3,15 +3,66 @@
 
 use assert_cmd::cargo::cargo_bin;
 use reqwest::blocking::Client;
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 struct Running(Child);
 impl Drop for Running {
     fn drop(&mut self) {
+        if let Ok(Some(_)) = self.0.try_wait() {
+            return;
+        }
+        // A terminated server stops the jobs it started; a killed one
+        // would leave them running.
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill").arg(self.0.id().to_string()).status();
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline {
+                if let Ok(Some(_)) = self.0.try_wait() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// A running workbench, its root URL and its token.
+fn serve(config: &Path, assets: &Path, environment: &[(&str, &Path)]) -> (Running, String, String) {
+    let child = Command::new(cargo_bin!("eps"))
+        .arg("--config")
+        .arg(config)
+        .arg("gui")
+        .arg("--assets")
+        .arg(assets)
+        .envs(environment.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut server = Running(child);
+    let mut url = String::new();
+    BufReader::new(server.0.stdout.take().unwrap())
+        .read_line(&mut url)
+        .unwrap();
+    let (root, token) = url
+        .trim()
+        .split_once('#')
+        .expect("GUI prints a private URL");
+    (server, root.to_owned(), token.to_owned())
+}
+
+fn client() -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap()
 }
 
 #[test]
@@ -30,29 +81,9 @@ fn gui_serves_only_authenticated_read_only_workspace_data() {
     let episode = temp.path().join("episodes/in-planning/2026.11.23-fixture");
     std::fs::create_dir_all(&episode).unwrap();
     // Missing records must stay visible on the board.
-    let child = Command::new(cargo_bin!("eps"))
-        .arg("--config")
-        .arg(&config)
-        .arg("gui")
-        .arg("--assets")
-        .arg(&assets)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut server = Running(child);
-    let mut url = String::new();
-    BufReader::new(server.0.stdout.take().unwrap())
-        .read_line(&mut url)
-        .unwrap();
-    let (base, token) = url
-        .trim()
-        .split_once('#')
-        .expect("GUI prints a private URL");
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .unwrap();
+    let (_server, base, token) = serve(&config, &assets, &[]);
+    let (base, token) = (base.as_str(), token.as_str());
+    let client = client();
     let api = format!("{base}api/workspace");
     assert_eq!(client.get(&api).send().unwrap().status(), 403);
     assert_eq!(
@@ -109,7 +140,14 @@ fn gui_serves_only_authenticated_read_only_workspace_data() {
             .status(),
         404
     );
-    assert_eq!(value["api_version"], 3);
+    assert_eq!(value["api_version"], 4);
+    assert_eq!(
+        value["actions"],
+        json!([
+            { "action": "episode_new", "command": "episode/new", "safety": "local_write" },
+            { "action": "audio_process", "command": "audio/process", "safety": "local_write" },
+        ])
+    );
     // A rebuild of the frontend while the server runs must not reach it: a
     // page newer than its server is what blanked the workbench.
     std::fs::write(assets.join("assets/app.js"), "console.log('rebuilt');").unwrap();
@@ -191,25 +229,9 @@ fn gui_serves_episode_images_and_previews_only_with_the_token() {
     )
     .unwrap();
 
-    let child = Command::new(cargo_bin!("eps"))
-        .arg("--config")
-        .arg(&config)
-        .args(["gui", "--assets"])
-        .arg(&assets)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut server = Running(child);
-    let mut url = String::new();
-    BufReader::new(server.0.stdout.take().unwrap())
-        .read_line(&mut url)
-        .unwrap();
-    let (root, token) = url.trim().split_once('#').unwrap();
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .unwrap();
+    let (_server, root, token) = serve(&config, &assets, &[]);
+    let (root, token) = (root.as_str(), token.as_str());
+    let client = client();
     let get = |path: &str, authorised: bool| {
         let request = client.get(format!("{root}{path}"));
         let request = if authorised {
@@ -271,4 +293,308 @@ fn gui_serves_episode_images_and_previews_only_with_the_token() {
     }
     let fingerprint: serde_json::Value = get("api/fingerprint", true).json().unwrap();
     assert_eq!(fingerprint["fingerprint"], workspace["fingerprint"]);
+}
+
+/// Writes to its last argument, and reports loudness when measuring. While
+/// the SLOW file exists, measuring takes two seconds, leaving a marker when
+/// it starts and another if it is still running when they are up.
+#[cfg(unix)]
+const FAKE_FFMPEG: &str = r#"
+case " $* " in
+  *" -f null "*)
+    if [ -e "SLOW" ]; then
+      touch "MARKERS/started-$$"
+      sleep 2
+      touch "MARKERS/survived-$$"
+    fi
+    echo '{"input_i":"-19.0","input_tp":"-2.0","input_lra":"6.0","input_thresh":"-29.0"}' >&2
+    exit 0 ;;
+esac
+printf 'media' > "${!#}"
+"#;
+
+/// Accepts any non-empty file as audio-only media.
+#[cfg(unix)]
+const FAKE_FFPROBE: &str = r#"
+target="${!#}"
+case " $* " in
+  *" stream=codec_type "*) echo "audio" ;;
+esac
+[ -s "$target" ] || exit 1
+"#;
+
+#[cfg(unix)]
+fn fake(directory: &Path, name: &str, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = directory.join(name);
+    std::fs::write(&path, format!("#!/usr/bin/env bash\n{script}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// A job's detail once it has finished.
+#[cfg(unix)]
+fn settle(client: &Client, root: &str, token: &str, id: u64) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let detail: Value = client
+            .get(format!("{root}api/jobs/{id}"))
+            .bearer_auth(token)
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        if matches!(
+            detail["job"]["state"].as_str(),
+            Some("succeeded" | "failed" | "cancelled")
+        ) {
+            return detail;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "job {id} did not finish: {detail}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(unix)]
+fn markers(directory: &Path, prefix: &str) -> usize {
+    std::fs::read_dir(directory)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .is_ok_and(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+        })
+        .count()
+}
+
+#[cfg(unix)]
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn gui_runs_typed_local_actions_as_jobs_after_a_dry_run() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path();
+    let config = workspace.join("eps.toml");
+    std::fs::write(
+        &config,
+        "[channel]\nid='fixture'\nname='Fixture channel'\ntimezone='Europe/London'\n",
+    )
+    .unwrap();
+    let assets = workspace.join("frontend");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("index.html"), "<h1>Workbench</h1>").unwrap();
+    let base = "2026.11.23-fixture";
+    let episode = workspace.join("episodes/in-progress").join(base);
+    std::fs::create_dir_all(&episode).unwrap();
+    std::fs::write(
+        episode.join(format!("{base}.episode-data.md")),
+        "- **Title**: Fixture\n- **Episode Date**: 2026-11-23\n",
+    )
+    .unwrap();
+    std::fs::write(episode.join(format!("{base}.mp4")), "edited master").unwrap();
+    std::fs::write(episode.join("camera-a.mov"), "camera").unwrap();
+    let tools = workspace.join("tools");
+    let marks = workspace.join("markers");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::create_dir_all(&marks).unwrap();
+    let slow = workspace.join("slow");
+    let ffmpeg = fake(
+        &tools,
+        "ffmpeg",
+        &FAKE_FFMPEG
+            .replace("SLOW", &slow.display().to_string())
+            .replace("MARKERS", &marks.display().to_string()),
+    );
+    let ffprobe = fake(&tools, "ffprobe", FAKE_FFPROBE);
+    // Jobs inherit the server's environment, so they use the stand-ins.
+    let (mut server, root, token) = serve(
+        &config,
+        &assets,
+        &[
+            ("EPISODIC_FFMPEG_BIN", &ffmpeg),
+            ("EPISODIC_FFPROBE_BIN", &ffprobe),
+        ],
+    );
+    let client = client();
+    let post = |path: &str, body: &Value| {
+        client
+            .post(format!("{root}{path}"))
+            .bearer_auth(&token)
+            .json(body)
+            .send()
+            .unwrap()
+    };
+    let started = |response: reqwest::blocking::Response| {
+        assert_eq!(response.status(), 202);
+        response.json::<Value>().unwrap()["id"].as_u64().unwrap()
+    };
+
+    let board: Value = client
+        .get(format!("{root}api/workspace"))
+        .bearer_auth(&token)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let names = board["episodes"][0]["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|source| source["name"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(names, [format!("{base}.mp4"), "camera-a.mov".to_owned()]);
+
+    // A new episode: previewed without writing anything, then created.
+    let new = json!({
+        "action": "episode_new",
+        "date": "2026-12-21",
+        "title": "Rural health",
+        "guest": "Dr Example",
+    });
+    for request in [
+        client.post(format!("{root}api/plan")).json(&new),
+        client
+            .post(format!("{root}api/plan"))
+            .bearer_auth(&token)
+            .header("Origin", "https://example.org")
+            .json(&new),
+        client.post(format!("{root}api/jobs")).json(&new),
+    ] {
+        assert_eq!(request.send().unwrap().status(), 403);
+    }
+    let response = post("api/plan", &new);
+    assert_eq!(response.status(), 200);
+    let preview: Value = response.json().unwrap();
+    assert_eq!(preview["safety"], "local_write");
+    assert_eq!(preview["plan"]["applied"], false);
+    let command = preview["command"].as_str().unwrap();
+    assert!(
+        command.ends_with(" episode new '--guest=Dr Example' -- 2026-12-21 'Rural health'"),
+        "{command}"
+    );
+    assert!(!command.contains("--dry-run"), "{command}");
+    let created = PathBuf::from(preview["plan"]["episode_path"].as_str().unwrap());
+    let record = created.join(format!(
+        "{}.episode-data.md",
+        preview["plan"]["base"].as_str().unwrap()
+    ));
+    assert!(!created.exists());
+
+    let id = started(post("api/jobs", &new));
+    let detail = settle(&client, &root, &token, id);
+    assert_eq!(detail["job"]["state"], "succeeded", "{detail}");
+    assert_eq!(detail["job"]["result"]["applied"], true);
+    assert_eq!(detail["job"]["command"], command);
+    assert!(record.is_file());
+    let jobs: Value = client
+        .get(format!("{root}api/jobs"))
+        .bearer_auth(&token)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(jobs["jobs"][0]["id"], id);
+
+    // The engine's own checks reach the page as one sentence.
+    let response = post(
+        "api/plan",
+        &json!({ "action": "episode_new", "date": "2026-12-22", "title": "Two\nlines" }),
+    );
+    assert_eq!(response.status(), 422);
+    let refusal: Value = response.json().unwrap();
+    assert!(
+        refusal["error"].as_str().unwrap().contains("one line"),
+        "{refusal}"
+    );
+
+    // Only typed actions, with their own fields, naming offered media.
+    for body in [
+        json!({ "action": "cleanup_apply" }),
+        json!({ "action": "episode_new", "date": "2026-12-22", "title": "T", "dry_run": false }),
+        json!({ "action": "audio_process", "episode": base, "source": format!("{base}.mp4"), "output": "/tmp/elsewhere.mp4" }),
+        json!({ "action": "audio_process", "episode": base, "source": "../../../eps.toml" }),
+        json!({ "action": "audio_process", "episode": base, "source": format!("{base}.processed.mp4") }),
+        json!({ "action": "audio_process", "episode": base, "source": format!("{base}.episode-data.md") }),
+        json!({ "action": "audio_process", "episode": "2026.11.23-missing", "source": format!("{base}.mp4") }),
+        json!({ "action": "audio_process", "episode": "..", "source": format!("{base}.mp4") }),
+    ] {
+        assert_eq!(post("api/jobs", &body).status(), 422, "{body}");
+    }
+
+    // Processing audio: always into the upload master.
+    let process =
+        json!({ "action": "audio_process", "episode": base, "source": format!("{base}.mp4") });
+    let output = episode.join(format!("{base}.processed.mp4"));
+    let preview: Value = post("api/plan", &process).json().unwrap();
+    assert_eq!(preview["plan"]["skipped"], false, "{preview}");
+    assert_eq!(
+        preview["plan"]["outputs"][0],
+        episode
+            .canonicalize()
+            .unwrap()
+            .join(format!("{base}.processed.mp4"))
+            .display()
+            .to_string()
+    );
+    let id = started(post("api/jobs", &process));
+    let detail = settle(&client, &root, &token, id);
+    assert_eq!(detail["job"]["state"], "succeeded", "{detail}");
+    assert_eq!(detail["job"]["episode"], base);
+    assert!(
+        detail["stderr"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().starts_with("Measuring loudness")),
+        "{detail}"
+    );
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "media");
+    let again: Value = post("api/plan", &process).json().unwrap();
+    assert_eq!(again["plan"]["skipped"], true, "{again}");
+
+    let cancel = |id: u64| {
+        client
+            .post(format!("{root}api/jobs/{id}/cancel"))
+            .bearer_auth(&token)
+            .send()
+            .unwrap()
+            .status()
+    };
+    assert_eq!(cancel(id), 409);
+    assert_eq!(cancel(9999), 404);
+
+    // Cancelling stops FFmpeg too, and leaves no upload master.
+    std::fs::remove_file(&output).unwrap();
+    std::fs::write(&slow, "").unwrap();
+    let id = started(post("api/jobs", &process));
+    wait_until("FFmpeg to start", || markers(&marks, "started-") == 1);
+    assert_eq!(cancel(id), 202);
+    let detail = settle(&client, &root, &token, id);
+    assert_eq!(detail["job"]["state"], "cancelled", "{detail}");
+
+    // So does stopping the server with a job still running.
+    started(post("api/jobs", &process));
+    wait_until("FFmpeg to start again", || markers(&marks, "started-") == 2);
+    let last_start = Instant::now();
+    Command::new("kill")
+        .arg(server.0.id().to_string())
+        .status()
+        .unwrap();
+    wait_until("the server to stop", || {
+        matches!(server.0.try_wait(), Ok(Some(_)))
+    });
+    assert!(server.0.wait().unwrap().success());
+    std::thread::sleep(Duration::from_millis(2500).saturating_sub(last_start.elapsed()));
+    assert_eq!(markers(&marks, "survived-"), 0, "FFmpeg outlived its job");
+    assert!(!output.exists());
 }

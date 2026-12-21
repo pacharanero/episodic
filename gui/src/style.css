@@ -116,6 +116,30 @@ main { padding: 24px; min-height: 65vh; }
 a.timestamp { color: var(--accent); }
 mark { background: #fff1a8; color: var(--text); }
 .preview { max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; background: var(--canvas); border: 1px solid var(--divider); border-radius: 4px; padding: 12px; margin: 0; }
+/* Actions: a dry run, then a named run button, then the job. */
+.action-form { display: grid; gap: 12px; }
+.action-flow { display: grid; gap: 12px; margin-top: 12px; min-width: 0; }
+.plan { border: 1px solid var(--divider); border-radius: 4px; background: var(--canvas); padding: 12px; min-width: 0; }
+.plan h4 { margin: 0 0 6px; font-size: 15px; }
+.plan p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.plan-files { margin: 0 0 6px; padding-left: 20px; }
+.disclosure summary { cursor: pointer; color: var(--muted); font-size: 14px; padding: 4px 0; }
+.disclosure .preview { margin-top: 6px; }
+.command { display: block; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; margin: 6px 0; }
+.sources { display: grid; gap: 10px; margin-top: 8px; }
+.job-status { display: grid; gap: 6px; min-width: 0; }
+.job-status p { margin: 0; }
+.job-state { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; }
+.job-progress { overflow-wrap: anywhere; font-size: 14px; }
+.job-log { max-height: 40vh; }
+.jobs { list-style: none; padding: 0; margin: 0; }
+.job { display: grid; gap: 6px; border-top: 1px solid var(--divider); padding: 12px 0; }
+.job:first-child { border-top: 0; padding-top: 0; }
+.job p { margin: 0; }
+.job-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; }
+.job-heading h3 { flex: 1 1 16rem; min-width: 0; margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.job-heading > button { flex: none; }
+.button-count { margin-left: 8px; color: var(--muted); font-weight: 400; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 footer { display: flex; justify-content: space-between; gap: 8px 24px; flex-wrap: wrap; border-top: 1px solid var(--border); padding: 16px 24px; background: var(--surface); }
 .skip { position: absolute; top: -100px; left: 12px; color: var(--accent); background: var(--surface); padding: 12px; z-index: 100; }

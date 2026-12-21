@@ -399,6 +399,42 @@ fn source_media(episode_path: &Path, base: &str) -> Vec<String> {
         .collect()
 }
 
+/// A media file in an episode folder, as offered when choosing what to
+/// process.
+#[derive(Debug, Serialize)]
+pub struct MediaFile {
+    pub name: String,
+    pub bytes: u64,
+    /// Modification time, in milliseconds since the Unix epoch.
+    pub modified: Option<u64>,
+}
+
+/// Media that can become the upload master: the edited master first, then
+/// any other source media by name. The upload master and the transcription
+/// tracks are outputs, not sources, and only regular files are offered.
+pub fn processing_sources(episode_path: &Path, base: &str) -> Vec<MediaFile> {
+    let mut names = source_media(episode_path, base);
+    names.sort();
+    names.insert(0, format!("{base}.mp4"));
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let metadata = fs::symlink_metadata(episode_path.join(&name))
+                .ok()
+                .filter(fs::Metadata::is_file)?;
+            Some(MediaFile {
+                bytes: metadata.len(),
+                modified: metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|elapsed| elapsed.as_millis() as u64),
+                name,
+            })
+        })
+        .collect()
+}
+
 fn frame_count(directory: &Path) -> usize {
     fs::read_dir(directory)
         .map(|entries| {
@@ -520,6 +556,37 @@ mod tests {
             state(&folder, "recorded"),
             (State::Present, Some("1 source media file".to_owned()))
         );
+    }
+
+    #[test]
+    fn processing_offers_the_edited_master_first_and_never_an_output() {
+        let (_temp, folder) = episode_in("in-progress");
+        assert!(processing_sources(&folder, BASE).is_empty());
+        for name in [
+            format!("{BASE}.processed.mp4"),
+            format!("{BASE}.wav"),
+            format!("{BASE}.processed.wav"),
+            ".obs-recording.mkv.part".to_owned(),
+            ".hidden.mp4".to_owned(),
+            "notes.txt".to_owned(),
+            "raw-camera.mkv".to_owned(),
+            "b-roll.MOV".to_owned(),
+            format!("{BASE}.mp4"),
+        ] {
+            fs::write(folder.join(name), "media").unwrap();
+        }
+        fs::create_dir(folder.join("renders.mp4")).unwrap();
+        let sources = processing_sources(&folder, BASE);
+        let names = sources
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [&format!("{BASE}.mp4"), "b-roll.MOV", "raw-camera.mkv"]
+        );
+        assert_eq!(sources[0].bytes, 5);
+        assert!(sources[0].modified.is_some());
     }
 
     #[test]

@@ -63,7 +63,7 @@ enum RootCommand {
     Doctor,
     /// Serve the command registry over the Model Context Protocol on standard I/O.
     Mcp,
-    /// Serve a read-only channel workbench in the browser on loopback.
+    /// Serve the channel workbench in the browser on loopback.
     Gui {
         /// Built frontend directory (run npm run build in gui/ first).
         #[arg(long, value_parser = tilde_pathbuf, value_hint = ValueHint::DirPath)]

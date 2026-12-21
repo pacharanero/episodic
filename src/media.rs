@@ -299,7 +299,14 @@ impl Media {
             });
         }
 
+        eprintln!("Measuring loudness of {} (pass 1 of 2)...", input.display());
         let measured = self.measure(input, policy, &measure_arguments)?;
+        eprintln!(
+            "Measured {:.1} LUFS; normalising to {:.1} LUFS into {} (pass 2 of 2)...",
+            measured.integrated_lufs,
+            policy.target_lufs,
+            output.display()
+        );
         let filter = format!(
             "{preprocess},{}:measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:linear=true:print_format=summary",
             policy.loudnorm_targets(),

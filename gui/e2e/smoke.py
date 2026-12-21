@@ -103,26 +103,34 @@ max_characters = 300
 
             def assert_colour_contrast():
                 failures = page.evaluate("""() => {
-                    const rgb = value => value.match(/[\\d.]+/g).slice(0, 3).map(Number);
+                    const parse = value => {
+                        const numbers = value.match(/[\\d.]+/g).map(Number);
+                        return { rgb: numbers.slice(0, 3), alpha: numbers.length > 3 ? numbers[3] : 1 };
+                    };
+                    // Translucent backgrounds (hover tints) are blended over what is behind them.
+                    const backdrop = node => {
+                        const layers = [];
+                        for (let element = node; element; element = element.parentElement) {
+                            const layer = parse(getComputedStyle(element).backgroundColor);
+                            if (layer.alpha > 0) layers.push(layer);
+                            if (layer.alpha >= 1) break;
+                        }
+                        return layers.reverse().reduce((under, layer) => under.map((v, i) => layer.rgb[i] * layer.alpha + v * (1 - layer.alpha)), [255, 255, 255]);
+                    };
                     const luminance = values => values.map(v => {
                         v /= 255;
                         return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
                     }).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
                     const failures = [];
-                    for (const node of document.querySelectorAll('.stage h3, .status, .muted, .brand, footer, input, .timestamp, mark')) {
+                    for (const node of document.querySelectorAll('.stage h3, .status, .muted, .brand, footer, input, .timestamp, mark, button:not(:disabled):not([data-disabled])')) {
                         const style = getComputedStyle(node);
-                        let background = style.backgroundColor;
-                        let parent = node.parentElement;
-                        while (background === 'rgba(0, 0, 0, 0)' && parent) {
-                            background = getComputedStyle(parent).backgroundColor;
-                            parent = parent.parentElement;
-                        }
+                        const background = backdrop(node);
                         const colours = [style.color];
                         if (node.matches('input')) colours.push(getComputedStyle(node, '::placeholder').color);
                         for (const colour of colours) {
-                            const a = luminance(rgb(colour)), b = luminance(rgb(background));
+                            const a = luminance(parse(colour).rgb), b = luminance(background);
                             const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-                            if (ratio < 4.5) failures.push(`${node.textContent || 'input'}: ${ratio.toFixed(2)}`);
+                            if (ratio < 4.5) failures.push(`${node.textContent || 'input'}: ${ratio.toFixed(2)} (${colour} on rgb(${background.map(Math.round).join(', ')}))`);
                         }
                     }
                     return failures;
@@ -218,14 +226,90 @@ max_characters = 300
             assert before == after, "read-only browser workflow must not alter the workspace"
             eps("episode", "new", "2026-11-24", "Arrived while watching")
             page.get_by_role("button", name="Arrived while watching").wait_for(timeout=15000)
+
+            # Local steps preview a dry run first and run only from their named
+            # button. Real FFmpeg on generated media: a short edited master,
+            # and a ten-minute recording that is still processing when cancelled.
+            folder = next((workspace / "episodes/in-progress").iterdir())
+            base = folder.name
+            master = folder / f"{base}.processed.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-f", "lavfi", "-i", "color=c=0x09695d:s=320x180:d=4",
+                            "-shortest", "-pix_fmt", "yuv420p", str(folder / f"{base}.mp4")], check=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=600", str(folder / "camera-a.wav")], check=True)
+            page.get_by_role("textbox", name="Find an episode").fill("interoperable")
+            page.locator(".card-open").click()
+            section = page.locator("section", has=page.get_by_role("heading", name="Upload master"))
+            edited = section.get_by_role("radio", name=f"{base}.mp4")
+            edited.wait_for()
+            assert edited.is_checked(), "the edited master is preselected"
+            section.get_by_role("radio", name="camera-a.wav").check()
+            section.get_by_role("button", name="Preview processing").click()
+            section.get_by_text("Dry run").wait_for()
+            section.get_by_text("by two-pass loudness normalisation", exact=False).wait_for()
+            section.get_by_role("button", name="Process audio").click()
+            section.get_by_text("Running", exact=True).wait_for()
+            assert_colour_contrast()
+            page.screenshot(path=str(CAPTURES / "processing.png"), full_page=True)
+            section.get_by_role("button", name="Cancel processing").click()
+            section.get_by_text("Cancelled", exact=True).wait_for()
+            assert not master.exists(), "a cancelled job leaves no upload master"
+            section.get_by_role("button", name="Preview again").click()
+            section.get_by_role("radio", name=f"{base}.mp4").check()
+            section.get_by_role("button", name="Preview processing").click()
+            section.get_by_role("button", name="Process audio").click()
+            section.get_by_text("Done", exact=True).wait_for(timeout=60000)
+            section.get_by_text("LUFS", exact=False).wait_for()
+            assert master.exists()
+            page.screenshot(path=str(CAPTURES / "processed.png"), full_page=True)
+
+            page.get_by_role("button", name="Episodes", exact=True).click()
+            page.get_by_role("textbox", name="Find an episode").fill("")
+            page.get_by_role("button", name="New episode").click()
+            dialog = page.get_by_role("dialog", name="New episode")
+            dialog.get_by_role("button", name="Preview").wait_for()
+            assert dialog.get_by_role("button", name="Preview").is_disabled()
+            dialog.get_by_label("Episode date").fill("2026-12-21")
+            dialog.get_by_label("Title").fill("Rural health records")
+            dialog.get_by_label("Guest").fill("Dr Example Guest")
+            dialog.get_by_label("Title").press("Enter")
+            dialog.get_by_text("Dry run").wait_for()
+            # Enter previews again; only the named button creates.
+            dialog.get_by_label("Title").press("Enter")
+            dialog.get_by_role("button", name="Create episode").wait_for()
+            created = lambda: list((workspace / "episodes/in-planning").glob("2026.12.21-*"))
+            assert not created(), "a preview must not create anything"
+            assert_colour_contrast()
+            page.screenshot(path=str(CAPTURES / "new-episode.png"))
+            dialog.get_by_role("button", name="Create episode").click()
+            dialog.get_by_text("Done", exact=True).wait_for()
+            assert len(created()) == 1
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "dialog overflows on a phone"
+            page.screenshot(path=str(CAPTURES / "new-episode-phone.png"))
+            page.set_viewport_size({"width": 1440, "height": 900})
+            dialog.get_by_role("button", name="Open episode").click()
+            page.get_by_role("heading", name="Rural health records").wait_for()
+
+            page.get_by_role("button", name="Jobs").click()
+            drawer = page.get_by_role("dialog", name="Jobs")
+            jobs = drawer.locator("li.job")
+            jobs.first.get_by_role("heading", name="New episode: Rural health records").wait_for()
+            assert jobs.count() == 3
+            jobs.nth(1).get_by_role("button", name="Show log").click()
+            jobs.nth(1).get_by_text("Measuring loudness", exact=False).wait_for()
+            assert_colour_contrast()
+            page.screenshot(path=str(CAPTURES / "jobs.png"))
+            page.keyboard.press("Escape")
+            page.get_by_role("button", name="Episodes", exact=True).click()
+
             page.route("**/api/workspace", lambda route: route.fulfill(status=500, body="Unavailable"))
             page.get_by_role("button", name="Refresh", exact=True).click()
             page.get_by_role("alert").wait_for()
             page.screenshot(path=str(CAPTURES / "error.png"), full_page=True)
             page.unroute("**/api/workspace")
-            page.route("**/api/workspace", lambda route: route.fulfill(content_type="application/json", body=json.dumps({"api_version": 3, "channel": {"name": "Empty channel", "id": "empty"}, "channel_links": [], "models": [], "episodes": [], "stages": [], "fingerprint": current_fingerprint()})))
+            page.route("**/api/workspace", lambda route: route.fulfill(content_type="application/json", body=json.dumps({"api_version": 4, "channel": {"name": "Empty channel", "id": "empty"}, "channel_links": [], "models": [], "actions": [], "episodes": [], "stages": [], "fingerprint": current_fingerprint()})))
             page.get_by_role("button", name="Refresh", exact=True).click()
-            page.get_by_text("No episode folders found.", exact=False).wait_for()
+            page.get_by_text("No episode folders yet.", exact=False).wait_for()
             page.screenshot(path=str(CAPTURES / "empty.png"), full_page=True)
 
             # A page and server from different builds must say so, not blank.
@@ -235,8 +319,8 @@ max_characters = 300
             page.get_by_text("come from different builds", exact=False).wait_for()
             # Any render failure lands on the error boundary, with a way out.
             page.unroute("**/api/workspace")
-            broken = {"api_version": 3, "channel": {"name": "Broken", "id": "b"}, "channel_links": [], "models": [], "stages": ["in-planning"], "fingerprint": current_fingerprint(),
-                      "episodes": [{"entry": {"base": "2026.01.01-x", "path": "/x", "stage": "in-planning", "date": "2026-01-01"}, "report": None, "error": None, "frames": [], "thumbnail": None}]}
+            broken = {"api_version": 4, "channel": {"name": "Broken", "id": "b"}, "channel_links": [], "models": [], "actions": [], "stages": ["in-planning"], "fingerprint": current_fingerprint(),
+                      "episodes": [{"entry": {"base": "2026.01.01-x", "path": "/x", "stage": "in-planning", "date": "2026-01-01"}, "report": None, "error": None, "frames": [], "thumbnail": None, "sources": []}]}
             page.route("**/api/workspace", lambda route: route.fulfill(content_type="application/json", body=json.dumps(broken)))
             page.get_by_role("button", name="Refresh", exact=True).click()
             page.get_by_text("could not display this view", exact=False).wait_for()

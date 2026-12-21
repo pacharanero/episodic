@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, CopyButton, Group, Modal, ScrollArea, Table, Title } from '@mantine/core';
 import { ArrowLeft, Check, ClipboardCopy, Copy, ExternalLink, Eye, FolderOpen } from 'lucide-react';
-import { framePath, loadPreview, thumbnailPath, type Entry, type Link, type Preview, type Publicity } from './api';
+import { framePath, loadPreview, thumbnailPath, type Entry, type Link, type Preview, type Publicity, type Safety } from './api';
+import { UploadMasterSection } from './actions';
 import { AuthImage, IconLink, LabelledLink, MilestoneList, milestoneSummary } from './components';
 import { TranscriptSection } from './transcript';
 
@@ -20,7 +21,7 @@ const ARTEFACT_LABELS: Record<string, string> = {
   thumbnail: 'Thumbnail',
 };
 
-export function EpisodeView({ item, back }: { item: Entry; back: () => void }) {
+export function EpisodeView({ item, back, safety }: { item: Entry; back: () => void; safety: Safety }) {
   const report = item.report;
   const heading = useRef<HTMLHeadingElement>(null);
   const [preview, setPreview] = useState<{ kind: string; label: string } | null>(null);
@@ -61,6 +62,8 @@ export function EpisodeView({ item, back }: { item: Entry; back: () => void }) {
             <p className="muted">{milestoneSummary(report.milestones)}. Derived from the files on every read; nothing is stored.</p>
             <MilestoneList milestones={report.milestones} />
           </section>
+
+          <UploadMasterSection key={base} item={item} safety={safety} />
 
           <section aria-labelledby="thumbnail">
             <h3 id="thumbnail">Thumbnail</h3>
@@ -104,7 +107,7 @@ export function EpisodeView({ item, back }: { item: Entry; back: () => void }) {
             {report.findings.length === 0 ? <p>No findings from local inspection.</p> : <ul>{report.findings.map(finding => <li key={`${finding.code}:${finding.message}`}><strong className="status" data-status={finding.severity}>{finding.severity}: </strong>{finding.message}</li>)}</ul>}
           </section>
         </>}
-        <p className="muted">Lifecycle moves, generation, file edits and YouTube publication are not enabled in this read-only increment.</p>
+        <p className="muted">Transcription, generation, lifecycle moves and YouTube publication still run from the command line.</p>
       </div>
 
       <aside className="tools" aria-labelledby="links-and-tools">

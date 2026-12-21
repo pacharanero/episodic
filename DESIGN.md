@@ -4,6 +4,7 @@ description: Compact local episode production workbench
 colors:
   workbench-teal: "#09695d"
   control-teal: "#087f5b"
+  control-teal-tint: "#e6fcf5"
   surface: "#ffffff"
   canvas: "#f7f8f8"
   text: "#000000"
@@ -57,6 +58,13 @@ components:
     textColor: "{colors.control-teal}"
     rounded: "{rounded.sm}"
     height: "36px"
+  button-subtle-hover:
+    backgroundColor: "{colors.control-teal-tint}"
+  button-filled:
+    backgroundColor: "{colors.control-teal}"
+    textColor: "{colors.surface}"
+    rounded: "{rounded.sm}"
+    height: "36px"
   episode-card:
     backgroundColor: "{colors.surface}"
     rounded: "{rounded.sm}"
@@ -80,7 +88,7 @@ components:
 
 The existing browser workbench is compact and utilitarian. System typography, bordered episode buttons and familiar Mantine controls keep production records readable without decorative imagery. Teal identifies the product and some interactions; episode information carries the hierarchy.
 
-This captures the current implementation, not a replacement identity. The descriptive direction was confirmed during documentation. Depth is recorded as observed, not imposed as a new doctrine. Sources are `gui/src/theme.ts`, `gui/src/style.css`, `gui/src/main.tsx` and the installed Mantine 9.8.2 defaults. Synthetic desktop, tablet, phone and reflow captures were regenerated with `python gui/e2e/smoke.py`; desktop, phone and episode captures were visually inspected. No UI code changed in this pass.
+This captures the current implementation, not a replacement identity. The descriptive direction was confirmed during documentation. Depth is recorded as observed, not imposed as a new doctrine. Sources are `gui/src/theme.ts`, `gui/src/style.css`, `gui/src/main.tsx` and the installed Mantine 9.8.2 defaults. Synthetic desktop, tablet, phone and reflow captures were regenerated with `python gui/e2e/smoke.py`; desktop, phone and episode captures were visually inspected. No UI code changed in this pass. Updated on 2026-12-21 for the first local steps (New episode, Upload master and Jobs), with those captures inspected too.
 
 **Key Characteristics:**
 - Compact controls and small corners.
@@ -94,7 +102,7 @@ Functional names describe the implemented palette; the frontmatter owns exact va
 ### Primary
 
 - Workbench teal identifies the brand, episode hover borders and the global keyboard outline.
-- Control teal comes from Mantine's teal palette at shade 9 for the subtle return control. It is not the same color as workbench teal; preserve this distinction when documenting current output.
+- Control teal is Mantine's teal shade 9, set as the theme's primary shade: the text of subtle buttons, the one filled button in an action flow, checked radios and focused inputs. Mantine's default shade 6 put white text at 2.5:1. Subtle buttons hover on teal shade 0 (control teal tint) rather than Mantine's default shade 2, which left their text at 3.8:1. Control teal is not the same color as workbench teal; preserve this distinction when documenting current output.
 
 ### Neutral
 
@@ -102,7 +110,7 @@ Functional names describe the implemented palette; the frontmatter owns exact va
 - Canvas and root text are declarations on the document root. Mantine overrides them on the body; canvas is visible beyond the body's content height. Do not treat root text as the observed body color.
 - Muted text identifies dates, counts, artefact summaries and footer guidance.
 - Border divides the shell and outlines episode cards; divider separates each episode's next action. Control border and control hover belong to Mantine's default controls.
-- Status colours are authored tokens in `gui/src/style.css`: info (blue), warning (amber), danger (red) and accent (teal), each with a soft background. Stage headings, status labels and milestone marks use them, always alongside text or shape. Alerts retain Mantine's red and yellow variants. The read-only badge uses Mantine's outlined gray variant.
+- Status colours are authored tokens in `gui/src/style.css`: info (blue), warning (amber), danger (red) and accent (teal), each with a soft background. Stage headings, status labels and milestone marks use them, always alongside text or shape. Safety classes and job states are status labels in the same tokens: Local write, Queued and Running in info blue, Done in accent teal, Cancelled in amber and Failed in red. Alerts retain Mantine's red and yellow variants.
 - YouTube red (#ff0000) appears only on the YouTube and YouTube Studio marks, which identify links to those services.
 
 ## Typography
@@ -127,13 +135,13 @@ Reduced-motion preferences disable animations and transitions through the global
 
 ## Shapes
 
-Episode cards and default Mantine controls have small corners, using the shared small radius. Cards use a single-pixel border; stage headings use a two-pixel bottom rule. The outlined read-only badge retains Mantine's pill shape. Episode thumbnails are the only imagery: real channel artwork shown at 16:9 on cards, in the episode view and in the frame-candidate grid. There is no illustration or decorative shape system.
+Episode cards and default Mantine controls have small corners, using the shared small radius. Cards use a single-pixel border; stage headings use a two-pixel bottom rule. Episode thumbnails are the only imagery: real channel artwork shown at 16:9 on cards, in the episode view and in the frame-candidate grid. There is no illustration or decorative shape system.
 
 ## Components
 
 ### Buttons
 
-Default bordered Mantine buttons provide Channel, Refresh and recorded external links. The return action uses the subtle variant. Controls retain native Mantine hover, disabled and loading treatments; Refresh shows its loading state. Lucide icons are 16px and accompany text. There is no filled primary button in the current UI.
+Default bordered Mantine buttons provide Jobs, Channel, Refresh, New episode, the Preview step of each action and recorded external links. Return, copy, show and hide actions use the subtle variant. The one filled button is the step in an action flow that changes files, named for what it does (Create episode, Process audio), with the command's safety class beside it as a status label; it appears only after the dry run. Controls retain native Mantine hover, disabled and loading treatments; Refresh, Preview and the filled button show their loading state. Lucide icons are 16px and accompany text.
 
 ### Episode cards
 
@@ -155,9 +163,9 @@ A labelled Mantine TextInput uses a search icon and the placeholder "Title, gues
 
 The header contains channel identity and workspace controls, not a sidebar or tab system. Inspection has an Episodes return button. A skip link appears on focus; opening an episode focuses its heading. The authored global focus-visible outline is 3px workbench teal with a 3px offset. Mantine may apply its own component-specific focus selectors as well.
 
-### Badge, tables and modal
+### Tables, dialogs and the jobs drawer
 
-The gray outlined badge states "Read-only preview"; it is not a filter or status selector. Artefact and model-routing tables use plain Mantine rows, headers and dividers. The routing modal uses size xl and ordinary dismissal. Error alerts and empty-state prose report the available evidence without adding illustrations or new actions.
+Artefact and model-routing tables use plain Mantine rows, headers and dividers. The routing modal uses size xl and the New episode dialog size lg, both with ordinary dismissal. A dry run sits in a bordered canvas-coloured box headed "Dry run", with the exact command line behind a disclosure. Jobs opens a Mantine drawer from the right (size lg) listing jobs newest first, each with its state label, timing, result or latest progress line, and a log behind Show log. Error alerts and empty-state prose report the available evidence without adding illustrations or new actions.
 
 ## Do's and Don'ts
 
@@ -171,6 +179,6 @@ The gray outlined badge states "Read-only preview"; it is not a filter or status
 ### Don't:
 
 - Don't describe root declarations as effective body styles when Mantine overrides them.
-- Don't invent a filled primary button, card shadow scale or custom animation system.
+- Don't add filled buttons beyond the one step in a flow that changes files, and don't invent a card shadow scale or custom animation system.
 - Don't turn the current board layout or observed flatness into a global design doctrine.
 - Don't present these synthetic browser checks as full accessibility conformance.

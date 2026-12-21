@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Alert, Badge, Button, Group, MantineProvider, Modal, ScrollArea, Table, TextInput, Title } from '@mantine/core';
-import { RefreshCw, Settings, Search } from 'lucide-react';
+import { Alert, Button, Group, MantineProvider, Modal, ScrollArea, Table, TextInput, Title } from '@mantine/core';
+import { Plus, RefreshCw, Settings, Search } from 'lucide-react';
 import '@mantine/core/styles.css';
 import './style.css';
-import { theme } from './theme';
+import { cssVariables, theme } from './theme';
 import { loadFingerprint, loadWorkspace, thumbnailPath, type Entry, type Workspace } from './api';
+import { NewEpisodeDialog, safetyOf } from './actions';
 import { AuthImage, IconLink, MilestoneStrip, milestoneSummary } from './components';
 import { EpisodeView } from './episode';
+import { JobsButton, JobsDrawer, JobsProvider } from './jobs';
 
 /**
  * Any render failure shows what went wrong and how to recover, rather than
@@ -39,6 +41,8 @@ function App() {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const [showChannel, setShowChannel] = useState(false);
+  const [showJobs, setShowJobs] = useState(false);
+  const [creating, setCreating] = useState(false);
   const request = useRef<AbortController | null>(null);
   const fingerprint = useRef<string | null>(null);
   const refresh = useCallback(async () => {
@@ -72,8 +76,17 @@ function App() {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
+  // A job changes files; show them now rather than at the next poll.
+  const jobFinished = useCallback(() => { void refresh(); }, [refresh]);
+  const openEpisode = (base: string) => {
+    const found = workspace?.episodes.find(item => item.entry.base === base);
+    if (!found) return void refresh();
+    setSelected(found.entry.path);
+    setShowJobs(false);
+  };
+
   const episode = workspace?.episodes.find(item => item.entry.path === selected);
-  return <>
+  return <JobsProvider onFinished={jobFinished}>
     <a className="skip" href="#main">Skip to episodes</a>
     <header>
       <div className="identity">
@@ -81,7 +94,7 @@ function App() {
         {workspace && workspace.channel_links.length > 0 && <Group gap="xs">{workspace.channel_links.map(link => <IconLink key={link.url} link={link} />)}</Group>}
       </div>
       <Group>
-        <Badge color="gray" variant="outline">Read-only preview</Badge>
+        <JobsButton open={() => setShowJobs(true)} />
         <Button variant="default" leftSection={<Settings size={16} />} disabled={!workspace} onClick={() => setShowChannel(true)}>Channel</Button>
         <Button variant="default" leftSection={<RefreshCw size={16} />} loading={busy} onClick={() => void refresh()}>Refresh</Button>
       </Group>
@@ -89,9 +102,15 @@ function App() {
     <main id="main">
       {error && <Alert color="red" title="Workspace unavailable" role="alert">{error}{workspace && ' Displayed data is from the last successful refresh.'}</Alert>}
       {!workspace && busy && <p role="status">Reading episode folders…</p>}
-      {workspace && !episode && <>
-        <div className="toolbar"><Title order={2}>Episodes</Title><TextInput label="Find an episode" placeholder="Title, guest or date" leftSection={<Search size={16} />} value={query} onChange={event => setQuery(event.currentTarget.value)} /></div>
-        {workspace.episodes.length === 0 && <p>No episode folders found. Create one with <code>eps episode new</code>, then refresh.</p>}
+      {workspace && !episode && !selected && <>
+        <div className="toolbar">
+          <Title order={2}>Episodes</Title>
+          <Group align="flex-end">
+            <TextInput label="Find an episode" placeholder="Title, guest or date" leftSection={<Search size={16} />} value={query} onChange={event => setQuery(event.currentTarget.value)} />
+            <Button variant="default" leftSection={<Plus size={16} />} onClick={() => setCreating(true)}>New episode</Button>
+          </Group>
+        </div>
+        {workspace.episodes.length === 0 && <p>No episode folders yet. Plan the first one with New episode.</p>}
         {workspace.episodes.length > 0 && <div className="board">{workspace.stages.map(stage => {
           const entries = workspace.episodes.filter(item => item.entry.stage === stage && `${item.entry.base} ${item.report?.fields.title ?? ''} ${item.report?.fields.guest ?? ''}`.toLowerCase().includes(query.toLowerCase()));
           return <section className="stage" data-stage={stage} key={stage} aria-label={stage}>
@@ -101,13 +120,17 @@ function App() {
           </section>;
         })}</div>}
       </>}
-      {episode && <EpisodeView item={episode} back={() => setSelected(null)} />}
-      {selected && workspace && !episode && <p role="status">That episode has moved or disappeared. <Button variant="subtle" onClick={() => setSelected(null)}>Return to episodes</Button></p>}
+      {episode && workspace && <EpisodeView item={episode} back={() => setSelected(null)} safety={safetyOf(workspace.actions, 'audio_process')} />}
+      {selected && workspace && !episode && (busy
+        ? <p role="status">Reading episode folders…</p>
+        : <p role="status">That episode has moved or disappeared. <Button variant="subtle" onClick={() => setSelected(null)}>Return to episodes</Button></p>)}
     </main>
     <footer>
-      <span>Local files are the source of truth. Changes made outside the browser appear within a few seconds. No remote services are contacted by this view.</span>
+      <span>Local files are the source of truth; changes made outside the browser appear within a few seconds. Local steps run only after a dry-run preview. Nothing is uploaded or posted from here.</span>
       {updated && <span role="status" aria-live="polite">Updated {updated.toLocaleTimeString()}</span>}
     </footer>
+    <JobsDrawer opened={showJobs} close={() => setShowJobs(false)} openEpisode={openEpisode} />
+    {workspace && <NewEpisodeDialog opened={creating} close={() => setCreating(false)} open={path => setSelected(path)} safety={safetyOf(workspace.actions, 'episode_new')} />}
     <Modal opened={showChannel} onClose={() => setShowChannel(false)} title="Channel model routing" size="xl">
       <p>Configured models, not verified availability. Routing changes remain an eps.toml edit.</p>
       <ScrollArea><Table><Table.Thead><Table.Tr><Table.Th>Task</Table.Th><Table.Th>Profile</Table.Th><Table.Th>Provider</Table.Th><Table.Th>Model</Table.Th></Table.Tr></Table.Thead><Table.Tbody>
@@ -115,7 +138,7 @@ function App() {
       </Table.Tbody></Table></ScrollArea>
       {workspace?.models.length === 0 && <p>No model profiles configured.</p>}
     </Modal>
-  </>;
+  </JobsProvider>;
 }
 
 /**
@@ -142,4 +165,4 @@ function EpisodeCard({ item, open }: { item: Entry; open: () => void }) {
   </article>;
 }
 
-createRoot(document.getElementById('root')!).render(<React.StrictMode><MantineProvider theme={theme}><ErrorBoundary><App /></ErrorBoundary></MantineProvider></React.StrictMode>);
+createRoot(document.getElementById('root')!).render(<React.StrictMode><MantineProvider theme={theme} cssVariablesResolver={cssVariables}><ErrorBoundary><App /></ErrorBoundary></MantineProvider></React.StrictMode>);
