@@ -178,11 +178,14 @@ Adding a channel is a TOML file, not a code change. Editorial policy - chapter c
 | Tags | `eps metadata tags` |
 | Description | `eps metadata description` |
 | Thumbnail quotes | `eps metadata quote` |
-| Social drafts | `eps metadata social` |
+| Social drafts | `eps metadata social <task>` |
+| Archive post | `eps metadata archive` |
 | Frames | `eps thumbnail frames` |
 | Thumbnail | `eps thumbnail compose` |
 
 Generation, validation, and retry are one operation. Nothing is written until an attempt satisfies its task contract, and a run that cannot produce a valid answer in three attempts fails loudly rather than writing the last bad one. Rejected attempts are reported even when a later one succeeds, so a model that is drifting is visible. An existing artefact is never regenerated without `--force`, which protects your edits.
+
+With `--into-record`, a social draft goes straight into its platform's `Draft` block in the episode record, and a draft already there is kept unless you pass `--force`. A channel can have `eps` add the episode's watch link itself, after the post or as a first comment, so the model never types it. The forum archive post is built from the record and the formatted description in a fixed layout, with no model involved.
 
 Transcripts are clamped to the media before they are published, because Whisper hallucinates over trailing silence: cues starting after the end of the file are dropped, and a trailing run of repeated short phrases is dropped once the audio under it measures silent. Chapter coverage is checked against the end of the transcript, which is what catches a model that only saw part of the episode.
 

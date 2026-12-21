@@ -22,6 +22,8 @@ A configuration is a small generic core plus typed integration records (D4). Onl
 | `[paths]` | Workspace locations, resolved relative to the config parent. |
 | `[llm]` | Provider-neutral profiles and per-task routing. |
 | `[storage]` | Retention intervals and the canonical upload-source template. |
+| `[audio]` | Loudness chain for the upload master. |
+| `[metadata]` | Contracts that generated metadata and social drafts must satisfy. |
 | `[transcription]` | Backend, model, language, device. |
 | `[thumbnail]` | Dimensions and text-composition policy. |
 | `[description]`, `[hashtags]` | Reusable publication text. |
@@ -38,6 +40,12 @@ A channel that publishes nowhere but YouTube carries no archive or social sectio
 ## Adaptive Thumbnail Contrast
 
 Set `adaptive_contrast = true` under `[thumbnail]` to choose black or white caption text from the selected frame's luminance and use the opposite colour for its outline. This overrides configured `fill` and `stroke` values during composition. Leave it disabled to retain fixed brand colours.
+
+## Social Drafts
+
+`[metadata.social.<task>]` sets the limits a social draft must meet, keyed by its `eps metadata social` task: `bluesky-draft`, `x-draft`, `mastodon-draft`, `linkedin-draft` or `instagram-caption`. `max_characters`, `min_words`, `max_words`, `urls` (an exact count) and `must_contain` are each optional. Lengths are counted as the platform counts them: X counts every link as 23 characters, and CJK characters, emoji and many symbols as two, following twitter-text; the other platforms count characters. A link is an `http://` or `https://` run up to whitespace, less any closing punctuation.
+
+Set `episode_link = "end"` to have eps add the episode's short watch link on its own line after the post, or `"first-comment"` to put it in a `First Comment Draft` block beside the post. The model never types the link, so it cannot be mistyped. The limits apply to the post as published, link included, so a task with `episode_link = "end"` that sets `urls` needs `urls = 1`. Drafting such a task needs `--episode` and a recorded video ID.
 
 ## What Does Not Belong In Channel Configuration
 

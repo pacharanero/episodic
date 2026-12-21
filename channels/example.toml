@@ -51,6 +51,7 @@ tags = "local"
 thumbnail-quote = "local"
 youtube-description = "main"
 bluesky-draft = "main"
+x-draft = "main"
 mastodon-draft = "main"
 linkedin-draft = "main"
 instagram-caption = "main"
@@ -82,10 +83,20 @@ history = "assets/thumbnail-quote-history.txt"
 max_characters = 280
 urls = 0
 
+# X counts every link as 23 characters. eps adds the episode's watch link
+# after the post, so the model never types it; limits include the link.
+[metadata.social.x-draft]
+max_characters = 280
+urls = 1
+episode_link = "end"
+
+# This channel posts the link as the first comment, so eps writes it to a
+# First Comment Draft block beside the post.
 [metadata.social.linkedin-draft]
 min_words = 150
 max_words = 300
 must_contain = "Full episode linked in the comments."
+episode_link = "first-comment"
 
 # Loudness chain applied to episode audio. Every value has a sensible default,
 # so the whole section may be omitted.

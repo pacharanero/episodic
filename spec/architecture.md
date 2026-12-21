@@ -31,7 +31,7 @@ eps channel list|show|validate
 eps episode new|inspect|list|validate|promote
 eps audio analyse|process
 eps transcript extract|transcribe
-eps metadata chapters|tags|description|social
+eps metadata chapters|tags|description|social|archive
 eps thumbnail frames|compose
 eps youtube plan-upload|upload|captions|thumbnail|playlist|publish|verify|reconcile
 eps cleanup plan|apply
@@ -83,7 +83,7 @@ Adapters must expose the command and version used, redact secrets, and return us
 - Every local mutation supports `--dry-run` and emits the complete proposed plan.
 - Remote writes and destructive local actions additionally require `--apply`.
 - Upload defaults to unlisted. Making a video public is a distinct command.
-- `eps metadata social` produces validated drafts; separate platform tools or MCP servers own social posting and verification.
+- `eps metadata social` produces validated drafts and `eps metadata archive` builds the forum archive post; either can write into the episode record. Separate platform tools or MCP servers own social posting and verification.
 - Every remote action has an inspect or verify counterpart.
 - Cleanup first moves candidates into episode-local quarantine; permanent deletion is a separate future policy.
 - Credentials and sensitive values are never printed or stored in channel configuration.

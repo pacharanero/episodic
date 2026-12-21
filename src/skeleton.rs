@@ -10,6 +10,7 @@
 
 use crate::channel::ChannelConfig;
 use crate::document;
+use crate::publicity;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::fs;
@@ -285,11 +286,15 @@ fn episode_data(
     }
 
     out.push_str("\n## Social Media & Publicity\n\n");
-    for platform in ["Bluesky", "Mastodon", "LinkedIn", "Instagram"] {
-        out.push_str(&format!("### {platform}\n\n"));
+    let draft = format!(
+        "#### {}\n\n```text\n{PLACEHOLDER}\n```\n\n",
+        publicity::DRAFT
+    );
+    for platform in publicity::PLATFORMS {
+        out.push_str(&format!("### {}\n\n", platform.heading));
         out.push_str(&format!("- **Post URL**: {PLACEHOLDER}\n"));
         out.push_str(&format!("- **Post Date**: {PLACEHOLDER}\n\n"));
-        out.push_str(&format!("#### Draft\n\n```text\n{PLACEHOLDER}\n```\n\n"));
+        out.push_str(&draft);
     }
     for (name, archive) in &config.archive {
         out.push_str(&format!("### {}\n\n", archive_heading(name)));
@@ -298,6 +303,7 @@ fn episode_data(
             archive.topic_url.as_deref().unwrap_or(PLACEHOLDER)
         ));
         out.push_str(&format!("- **Posted**: {PLACEHOLDER}\n\n"));
+        out.push_str(&draft);
     }
 
     out.push_str("## Manual YouTube Studio Steps (after upload)\n\n");

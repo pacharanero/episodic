@@ -664,7 +664,9 @@ fn a_new_episode_is_built_from_channel_configuration() {
     assert!(data.contains("- [ ] Every episode (PLfixturebinge)"));
     assert!(data.contains("- **Language**: en-GB"));
     assert!(data.contains("- **Guest**: Dr Alan Hassey"));
-    assert!(data.contains("https://forum.invalid/archive"));
+    // Each platform and archive has a section with a Draft block to fill.
+    assert!(data.contains("### X\n\n- **Post URL**: [To be added]"));
+    assert!(data.contains("### Forum Archive\n\n- **Archive post URL**: https://forum.invalid/archive\n- **Posted**: [To be added]\n\n#### Draft\n\n```text\n[To be added]\n```\n"));
 
     let notes =
         fs::read_to_string(episode.join("2026.09.15-alan-hassey-on-rural-informatics.md")).unwrap();
@@ -1697,6 +1699,316 @@ fn a_model_that_fails_before_reading_its_prompt_is_reported() {
     let stderr = String::from_utf8(result.stderr).unwrap();
     assert!(stderr.contains("unknown model"), "{stderr}");
     assert!(!output.exists());
+}
+
+const DRAFTING_BASE: &str = "2026.12.21-drafting-fixture";
+
+/// A workspace whose scripted model answers every prompt with `answer` and
+/// counts how often it was asked, `limits` added to its configuration, and a
+/// new episode with a recorded video.
+fn drafting_workspace(answer: &str, limits: &str) -> (Workspace, PathBuf) {
+    let script = format!(
+        "echo called >> \"$(dirname \"$0\")/calls\"\ncat >/dev/null\ncat <<'ANSWER'\n{answer}\nANSWER\n"
+    );
+    let (workspace, _) = metadata_workspace(&script);
+    for task in ["x-draft", "linkedin-draft"] {
+        fs::write(
+            workspace.root.join(format!("prompts/{task}.md")),
+            "Draft a post about {{title}}.\n",
+        )
+        .unwrap();
+    }
+    let mut config = fs::read_to_string(&workspace.config).unwrap();
+    config.push_str(limits);
+    fs::write(&workspace.config, config).unwrap();
+
+    workspace
+        .eps(&["episode", "new", "2026-12-21", "Drafting fixture"])
+        .unwrap();
+    let episode = workspace
+        .root
+        .join("episodes/in-planning")
+        .join(DRAFTING_BASE);
+    workspace
+        .eps(&[
+            "episode",
+            "set",
+            episode.to_str().unwrap(),
+            "Video ID=dQw4w9WgXcQ",
+        ])
+        .unwrap();
+    (workspace, episode)
+}
+
+fn model_calls(workspace: &Workspace) -> usize {
+    fs::read_to_string(workspace.root.join("tools/calls")).map_or(0, |calls| calls.lines().count())
+}
+
+fn record_of(episode: &Path) -> PathBuf {
+    episode.join(format!("{DRAFTING_BASE}.episode-data.md"))
+}
+
+#[test]
+fn an_x_draft_is_written_into_the_record_with_the_episode_link() {
+    let (workspace, episode) = drafting_workspace(
+        "A post about the episode.",
+        "\n[metadata.social.x-draft]\nmax_characters = 280\nurls = 1\nepisode_link = \"end\"\n",
+    );
+    let record = record_of(&episode);
+    let episode = episode.to_str().unwrap();
+    let draft = |extra: &[&str]| -> Value {
+        let mut arguments = vec![
+            "--format",
+            "json",
+            "metadata",
+            "social",
+            "x-draft",
+            "--episode",
+            episode,
+            "--into-record",
+        ];
+        arguments.extend_from_slice(extra);
+        serde_json::from_slice(&workspace.eps(&arguments).unwrap().stdout).unwrap()
+    };
+
+    // The dry run shows the prompt, the model and where the draft goes, and
+    // asks no model.
+    let before = fs::read_to_string(&record).unwrap();
+    let planned = draft(&["--dry-run"]);
+    assert_eq!(planned["applied"], false);
+    assert_eq!(planned["section"], "X");
+    assert!(
+        planned["output_path"]
+            .as_str()
+            .unwrap()
+            .ends_with(".episode-data.md")
+    );
+    assert_eq!(planned["model"], "test (scripted)");
+    assert_eq!(planned["link_after_post"], "https://youtu.be/dQw4w9WgXcQ");
+    assert_eq!(planned["first_comment"], Value::Null);
+    assert!(
+        planned["content"]
+            .as_str()
+            .unwrap()
+            .contains("Draft a post about Drafting fixture.")
+    );
+    assert_eq!(fs::read_to_string(&record).unwrap(), before);
+    assert_eq!(model_calls(&workspace), 0);
+
+    // New records carry an X section, so its placeholder is filled.
+    let written = draft(&[]);
+    assert_eq!(written["applied"], true);
+    assert_eq!(
+        written["content"],
+        "A post about the episode.\n\nhttps://youtu.be/dQw4w9WgXcQ"
+    );
+    let after = fs::read_to_string(&record).unwrap();
+    assert!(after.contains("### X\n\n- **Post URL**: [To be added]\n- **Post Date**: [To be added]\n\n#### Draft\n\n```text\nA post about the episode.\n\nhttps://youtu.be/dQw4w9WgXcQ\n```\n\n### Mastodon"), "{after}");
+    assert_eq!(model_calls(&workspace), 1);
+
+    // A draft in the record is kept, and the model is not asked again.
+    let kept = draft(&[]);
+    assert_eq!(kept["skipped"], true);
+    assert_eq!(kept["content"], written["content"]);
+    assert_eq!(model_calls(&workspace), 1);
+    assert_eq!(fs::read_to_string(&record).unwrap(), after);
+    assert_eq!(draft(&["--force"])["applied"], true);
+    assert_eq!(model_calls(&workspace), 2);
+
+    // The links panel measures the draft as X counts it.
+    let links: Value = serde_json::from_slice(
+        &workspace
+            .eps(&["--format", "json", "episode", "links", episode])
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let x = links["publicity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["platform"] == "X")
+        .unwrap();
+    assert_eq!(x["text_source"], "draft");
+    assert_eq!(
+        (x["characters"].as_u64(), x["max_characters"].as_u64()),
+        (Some(25 + 2 + 23), Some(280))
+    );
+    assert_eq!(
+        x["drafting"],
+        serde_json::json!({ "kind": "social", "task": "x-draft" })
+    );
+}
+
+#[test]
+fn a_linkedin_draft_puts_the_link_in_its_first_comment_and_adds_a_missing_section() {
+    let (workspace, episode) = drafting_workspace(
+        "A long post. Full episode linked in the comments.",
+        "\n[metadata.social.linkedin-draft]\nurls = 0\nmust_contain = \"Full episode linked in the comments.\"\nepisode_link = \"first-comment\"\n",
+    );
+    // A record written before the channel posted to LinkedIn.
+    let record = record_of(&episode);
+    let source = fs::read_to_string(&record).unwrap();
+    let (start, end) = (
+        source.find("### LinkedIn").unwrap(),
+        source.find("### Instagram").unwrap(),
+    );
+    fs::write(&record, format!("{}{}", &source[..start], &source[end..])).unwrap();
+
+    let output = workspace
+        .eps(&[
+            "--format",
+            "json",
+            "metadata",
+            "social",
+            "linkedin-draft",
+            "--episode",
+            episode.to_str().unwrap(),
+            "--into-record",
+        ])
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["content"],
+        "A long post. Full episode linked in the comments."
+    );
+    assert_eq!(report["first_comment"], "https://youtu.be/dQw4w9WgXcQ");
+    let after = fs::read_to_string(&record).unwrap();
+    assert!(after.contains("### LinkedIn\n\n- **Post URL**: [To be added]\n- **Post Date**: [To be added]\n\n#### Draft\n\n```text\nA long post. Full episode linked in the comments.\n```\n\n#### First Comment Draft\n\n```text\nhttps://youtu.be/dQw4w9WgXcQ\n```\n\n## Manual YouTube Studio Steps"), "{after}");
+}
+
+#[test]
+fn drafting_into_the_record_refuses_before_asking_a_model() {
+    // The model writes the link itself, so every post carries two.
+    let (workspace, episode) = drafting_workspace(
+        "Watch https://youtu.be/dQw4w9WgXcQ",
+        "\n[metadata.social.x-draft]\nurls = 1\nepisode_link = \"end\"\n",
+    );
+    let before = fs::read_to_string(record_of(&episode)).unwrap();
+    let episode = episode.to_str().unwrap();
+    let refused = |arguments: &[&str]| {
+        let output = workspace.run(arguments);
+        assert!(!output.status.success(), "{arguments:?} succeeded");
+        String::from_utf8(output.stderr).unwrap()
+    };
+
+    let error = refused(&[
+        "metadata",
+        "social",
+        "chapters",
+        "--episode",
+        episode,
+        "--into-record",
+    ]);
+    assert!(
+        error.contains("chapters has no section in the episode record"),
+        "{error}"
+    );
+
+    workspace
+        .eps(&["episode", "new", "2026-12-22", "No video yet"])
+        .unwrap();
+    let unrecorded = workspace
+        .root
+        .join("episodes/in-planning/2026.12.22-no-video-yet");
+    let error = refused(&[
+        "metadata",
+        "social",
+        "x-draft",
+        "--episode",
+        unrecorded.to_str().unwrap(),
+        "--into-record",
+    ]);
+    assert!(error.contains("has no valid Video ID yet"), "{error}");
+    assert_eq!(model_calls(&workspace), 0);
+
+    // A contract that can never be met writes nothing.
+    let error = refused(&[
+        "metadata",
+        "social",
+        "x-draft",
+        "--episode",
+        episode,
+        "--into-record",
+    ]);
+    assert!(error.contains("exactly 1 URL(s), got 2"), "{error}");
+    assert_eq!(model_calls(&workspace), 3);
+    assert_eq!(
+        fs::read_to_string(record_of(Path::new(episode))).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn the_archive_post_is_built_from_the_record_into_its_section() {
+    let (workspace, episode) = drafting_workspace("unused", "");
+    let record = record_of(&episode);
+    let before = fs::read_to_string(&record).unwrap();
+    let path = episode.to_str().unwrap();
+    let archive = |extra: &[&str]| {
+        let mut arguments = vec!["metadata", "archive", path, "--into-record"];
+        arguments.extend_from_slice(extra);
+        workspace.run(&arguments)
+    };
+
+    // The post quotes the formatted description, so it waits for one.
+    let missing = archive(&[]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("eps metadata description"));
+    let other = archive(&["--archive", "other"]);
+    assert!(String::from_utf8_lossy(&other.stderr).contains("configured: forum"));
+    assert_eq!(fs::read_to_string(&record).unwrap(), before);
+
+    fs::write(
+        episode.join(format!("{DRAFTING_BASE}.youtube-description.txt")),
+        "What the episode covers.\n\nCHAPTERS\n0:00 Introduction\n",
+    )
+    .unwrap();
+    let planned = archive(&["--dry-run"]);
+    assert!(
+        String::from_utf8_lossy(&planned.stdout)
+            .starts_with("Would write the Forum Archive draft in ")
+    );
+    assert_eq!(fs::read_to_string(&record).unwrap(), before);
+
+    let written = archive(&[]);
+    assert!(
+        written.status.success(),
+        "{}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+    let after = fs::read_to_string(&record).unwrap();
+    assert!(after.contains("### Forum Archive\n\n- **Archive post URL**: https://forum.invalid/archive\n- **Posted**: [To be added]\n\n#### Draft\n\n```text\n### Title\n\nDrafting fixture\n\n### Video\n\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\n\n### Description\n\nWhat the episode covers.\n\nCHAPTERS\n0:00 Introduction\n```"), "{after}");
+
+    let kept = archive(&[]);
+    assert!(
+        String::from_utf8_lossy(&kept.stdout)
+            .starts_with("Already drafted: the Forum Archive draft in ")
+    );
+    assert_eq!(fs::read_to_string(&record).unwrap(), after);
+
+    // The links panel offers the built post to copy into the topic.
+    let links: Value = serde_json::from_slice(
+        &workspace
+            .eps(&["--format", "json", "episode", "links", path])
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let forum = links["publicity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["platform"] == "Forum Archive")
+        .unwrap();
+    assert_eq!(forum["text_source"], "draft");
+    assert_eq!(forum["post_url"], Value::Null);
+    assert_eq!(forum["paste_into"]["url"], "https://forum.invalid/archive");
+    assert_eq!(
+        forum["drafting"],
+        serde_json::json!({ "kind": "archive", "archive": "forum" })
+    );
+    assert_eq!(model_calls(&workspace), 0);
 }
 
 #[test]

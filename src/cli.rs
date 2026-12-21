@@ -140,7 +140,16 @@ pub(crate) enum MetadataCommand {
 
         #[command(flatten)]
         args: TaskArgs,
+
+        /// Write the draft into the platform's Draft block in the episode
+        /// record, adding the section or block if the record lacks it. A
+        /// draft already there is kept unless --force is given.
+        #[arg(long, requires = "episode", conflicts_with = "output")]
+        into_record: bool,
     },
+    /// Build the archive forum post from the episode record and formatted
+    /// description. No model is used.
+    Archive(ArchiveArgs),
     /// Check an existing artefact against its task contract.
     Check {
         /// Task name, for example chapters.
@@ -176,6 +185,28 @@ pub(crate) struct TaskArgs {
 
     /// Regenerate even if the output already exists.
     #[arg(long)]
+    pub(crate) force: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ArchiveArgs {
+    /// Episode directory or canonical metadata file.
+    #[arg(value_parser = tilde_pathbuf, value_hint = ValueHint::AnyPath)]
+    pub(crate) episode: PathBuf,
+
+    /// The [archive.<name>] destination, when the channel configures more
+    /// than one.
+    #[arg(long)]
+    pub(crate) archive: Option<String>,
+
+    /// Write the post into the archive section's Draft block in the episode
+    /// record, adding the section or block if the record lacks it. A draft
+    /// already there is kept unless --force is given.
+    #[arg(long)]
+    pub(crate) into_record: bool,
+
+    /// Replace a draft already in the record.
+    #[arg(long, requires = "into_record")]
     pub(crate) force: bool,
 }
 

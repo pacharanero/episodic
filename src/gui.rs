@@ -17,7 +17,7 @@
 mod actions;
 mod jobs;
 
-use crate::{channel, episode, lifecycle, links, milestone, transcript};
+use crate::{channel, episode, lifecycle, links, milestone, publicity, transcript};
 use anyhow::{Context, Result, bail};
 use axum::{
     Json, Router,
@@ -620,6 +620,7 @@ fn read_image(file: &Path) -> Result<(&'static str, Vec<u8>)> {
 fn read_workspace(config_path: &Path) -> Result<Workspace> {
     let config = channel::load(config_path)?;
     let episodes_path = config.episodes_path(config_path)?;
+    let draftable = publicity::draftable(&channel::workspace_root(config_path)?);
     let mut entries = Vec::new();
     for entry in lifecycle::list(&episodes_path, None)?.episodes {
         let report = if entry.has_metadata {
@@ -643,7 +644,7 @@ fn read_workspace(config_path: &Path) -> Result<Workspace> {
         };
         let (links, frames, thumbnail, sources) = match &report {
             Some(report) => (
-                links::for_episode(&config, report).unwrap_or_default(),
+                links::for_episode(&config, &draftable, report).unwrap_or_default(),
                 milestone::frames(&report.episode_path, &report.base)
                     .into_iter()
                     .take(FRAME_LIMIT)

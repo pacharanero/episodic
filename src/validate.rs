@@ -9,6 +9,8 @@
 //! fixed here.
 
 use crate::channel::MetadataPolicy;
+use crate::document;
+use crate::publicity::{self, Counting};
 use crate::transcript;
 use anyhow::{Result, bail};
 
@@ -47,7 +49,7 @@ pub fn check(
         "tags" => tags(text, policy),
         "thumbnail-quote" => thumbnail_quote(text, policy),
         "youtube-description" => description(text, policy),
-        "bluesky-draft" | "mastodon-draft" | "linkedin-draft" | "instagram-caption" => {
+        "bluesky-draft" | "x-draft" | "mastodon-draft" | "linkedin-draft" | "instagram-caption" => {
             social(task, text, policy)
         }
         "guest-research" => guest_research(text),
@@ -237,18 +239,22 @@ fn social(task: &str, text: &str, policy: &MetadataPolicy) -> Result<()> {
     if contains_emoji(text) {
         bail!("social draft contains emoji");
     }
+    // A draft is stored in a fenced block of the episode record.
+    document::check_block(task, text)?;
     let Some(limits) = policy.social.get(task) else {
         return Ok(());
     };
-    let urls = text.matches("http://").count() + text.matches("https://").count();
+    let urls = publicity::links(text).len();
 
+    let counting = Counting::for_task(task);
+    let length = counting.length(text);
     if let Some(max) = limits.max_characters
-        && text.chars().count() > max as usize
+        && length > max as usize
     {
-        bail!(
-            "{task} must be {max} characters or fewer, got {}",
-            text.chars().count()
-        );
+        match counting.note() {
+            Some(note) => bail!("{task} must be {max} characters or fewer {note}, got {length}"),
+            None => bail!("{task} must be {max} characters or fewer, got {length}"),
+        }
     }
     if let (Some(min), Some(max)) = (limits.min_words, limits.max_words) {
         let count = words(text);
@@ -423,6 +429,33 @@ mod tests {
             check("bluesky-draft", "See https://example.com", &policy, None).is_err(),
             "a URL in a Bluesky draft should fail"
         );
+    }
+
+    #[test]
+    fn measures_an_x_draft_as_x_does() {
+        let mut policy = policy();
+        policy.social.insert(
+            "x-draft".to_owned(),
+            SocialLimits {
+                max_characters: Some(280),
+                urls: Some(1),
+                ..SocialLimits::default()
+            },
+        );
+        let link = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+        // 295 characters, but X counts the link as 23: 250 + 2 + 23 = 275.
+        let post = format!("{}\n\n{link}", "a".repeat(250));
+        check("x-draft", &post, &policy, None).unwrap();
+
+        let long = format!("{}\n\n{link}", "a".repeat(256));
+        let error = check("x-draft", &long, &policy, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("as X counts them"), "{error}");
+        assert!(error.ends_with("got 281"), "{error}");
+
+        let unlinked = "a".repeat(100);
+        assert!(check("x-draft", &unlinked, &policy, None).is_err());
     }
 
     #[test]

@@ -101,6 +101,13 @@ pub(crate) fn run_metadata(
 ) -> Result<()> {
     use commands::metadata::Request;
 
+    let into_record = matches!(
+        &command,
+        MetadataCommand::Social {
+            into_record: true,
+            ..
+        }
+    );
     let (task, transcript, output, variables, force, episode) = match &command {
         MetadataCommand::Chapters(args) => (
             "chapters",
@@ -134,7 +141,7 @@ pub(crate) fn run_metadata(
             args.force,
             args.episode.clone(),
         ),
-        MetadataCommand::Social { task, args } => (
+        MetadataCommand::Social { task, args, .. } => (
             task.as_str(),
             args.transcript.clone(),
             args.output.clone(),
@@ -142,6 +149,19 @@ pub(crate) fn run_metadata(
             args.force,
             args.episode.clone(),
         ),
+        MetadataCommand::Archive(args) => {
+            return commands::metadata::archive(
+                &commands::metadata::ArchiveRequest {
+                    config_path: config,
+                    episode: &args.episode,
+                    archive: args.archive.as_deref(),
+                    into_record: args.into_record,
+                    force: args.force,
+                    dry_run,
+                },
+                format,
+            );
+        }
         MetadataCommand::Check {
             task,
             input,
@@ -159,6 +179,7 @@ pub(crate) fn run_metadata(
             transcript_path: transcript.as_deref(),
             variables: &variables,
             output: output.as_deref(),
+            into_record,
             force,
             dry_run,
         },
@@ -616,7 +637,7 @@ fn safety(path: &[String]) -> Safety {
         | ["thumbnail", "frames" | "compose"]
         | [
             "metadata",
-            "chapters" | "tags" | "quote" | "description" | "social",
+            "chapters" | "tags" | "quote" | "description" | "social" | "archive",
         ]
         | [
             "episode",

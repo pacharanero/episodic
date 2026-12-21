@@ -212,6 +212,9 @@ impl Document {
         heading: &str,
         text: &str,
     ) -> Result<Option<Change>> {
+        // The record's own line endings are applied to each line written.
+        let text = text.replace("\r\n", "\n");
+        check_block(heading, &text)?;
         let heading_index = self.locate_heading(heading, Some(platform))?;
         let change = self.replace_fence(heading_index, text.trim_end_matches('\n'))?;
         Ok(change.map(|change| Change {
@@ -582,45 +585,80 @@ impl Document {
     /// appended to the end of the publicity section instead. Existing sections
     /// are never rewritten.
     pub fn add_platform(&mut self, platform: &str) -> Result<Option<Change>> {
+        self.add_section(
+            platform,
+            &[("Post URL", PLACEHOLDER), ("Post Date", PLACEHOLDER)],
+        )
+    }
+
+    /// Add a missing archive destination section, as new records carry it:
+    /// the topic it replies to, when one is configured, and when it was
+    /// posted.
+    pub fn add_archive(
+        &mut self,
+        heading: &str,
+        topic_url: Option<&str>,
+    ) -> Result<Option<Change>> {
+        self.add_section(
+            heading,
+            &[
+                ("Archive post URL", topic_url.unwrap_or(PLACEHOLDER)),
+                ("Posted", PLACEHOLDER),
+            ],
+        )
+    }
+
+    /// Add a missing section under the publicity heading: its fields, then
+    /// an empty `Draft` block. Placed as [`Document::add_platform`] describes.
+    fn add_section(&mut self, heading: &str, fields: &[(&str, &str)]) -> Result<Option<Change>> {
+        check_single_line("Section heading", heading)?;
+        for (label, value) in fields {
+            check_single_line(label, value)?;
+        }
         let info = self.structure();
-        if info.iter().enumerate().any(|(index, line)| {
-            line.heading.is_some()
-                && parse_heading(&self.lines[index].text)
-                    .is_some_and(|(_, title)| title.eq_ignore_ascii_case(platform))
-        }) {
+        let (publicity, body) = self.locate_section(SOCIAL_HEADINGS, &info)?;
+        let level = info[publicity].heading.expect("located line is a heading") + 1;
+        if self.publicity_child(heading, level, &body, &info).is_some() {
             return Ok(None);
         }
 
-        let (_, publicity) = self.locate_section(&["Social Media & Publicity"], &info)?;
-        let at = info
-            .iter()
-            .enumerate()
-            .find(|(index, line)| {
-                line.heading.is_some()
+        let at = body
+            .clone()
+            .find(|index| {
+                info[*index].heading.is_some()
                     && parse_heading(&self.lines[*index].text)
                         .is_some_and(|(_, title)| title.starts_with(MANUAL_STEPS_HEADING))
             })
-            .map(|(index, _)| index)
-            .unwrap_or(publicity.end);
+            .unwrap_or(body.end);
 
-        let terminator = self
-            .lines
-            .get(at.saturating_sub(1))
-            .filter(|line| !line.terminator.is_empty())
-            .map_or("\n".to_owned(), |line| line.terminator.clone());
-        let block = [
-            format!("### {platform}"),
+        let terminator = self.terminator();
+        let mut block = Vec::new();
+        if let Some(previous) = at.checked_sub(1).map(|index| &mut self.lines[index]) {
+            if previous.terminator.is_empty() {
+                previous.terminator = terminator.clone();
+            }
+            if !previous.text.trim().is_empty() {
+                block.push(String::new());
+            }
+        }
+        block.extend([format!("{} {heading}", "#".repeat(level)), String::new()]);
+        block.extend(
+            fields
+                .iter()
+                .map(|(label, value)| format!("- **{label}**: {value}")),
+        );
+        block.extend([
             String::new(),
-            "- **Post URL**: [To be added]".to_owned(),
-            "- **Post Date**: [To be added]".to_owned(),
-            String::new(),
-            "#### Draft".to_owned(),
+            format!("{} {}", "#".repeat(level + 1), crate::publicity::DRAFT),
             String::new(),
             "```text".to_owned(),
-            "[To be added]".to_owned(),
+            PLACEHOLDER.to_owned(),
             "```".to_owned(),
-            String::new(),
-        ];
+        ]);
+        // Keep a blank line between the section and the heading after it.
+        if at < self.lines.len() {
+            block.push(String::new());
+        }
         let to = block.join("\n");
         self.lines.splice(
             at..at,
@@ -631,12 +669,108 @@ impl Document {
         );
 
         Ok(Some(Change {
-            section: Some("Social Media & Publicity".to_owned()),
-            label: format!("{platform} section"),
+            section: Some(
+                self.lines[publicity]
+                    .text
+                    .trim_start_matches('#')
+                    .trim()
+                    .to_owned(),
+            ),
+            label: format!("{heading} section"),
             from: String::new(),
             to,
             line: at + 1,
         }))
+    }
+
+    /// Give a section under the publicity heading an empty fenced block
+    /// under a `block` heading at its end, when it has none, so a draft can
+    /// be written into it.
+    pub fn add_block(&mut self, section: &str, block: &str) -> Result<Option<Change>> {
+        let info = self.structure();
+        let (publicity, body) = self.locate_section(SOCIAL_HEADINGS, &info)?;
+        let level = info[publicity].heading.expect("located line is a heading") + 1;
+        let (start, end) = self
+            .publicity_child(section, level, &body, &info)
+            .with_context(|| {
+                format!(
+                    "no '{section}' section under the publicity heading in {}",
+                    self.path.display()
+                )
+            })?;
+        if (start + 1..end).any(|index| {
+            info[index].heading.is_some()
+                && parse_heading(&self.lines[index].text)
+                    .is_some_and(|(_, title)| title.eq_ignore_ascii_case(block))
+        }) {
+            return Ok(None);
+        }
+
+        // After the section's last line of content.
+        let mut at = end;
+        while at > start + 1 && self.lines[at - 1].text.trim().is_empty() {
+            at -= 1;
+        }
+        let terminator = self.terminator();
+        if self.lines[at - 1].terminator.is_empty() {
+            self.lines[at - 1].terminator = terminator.clone();
+        }
+        let mut lines = vec![
+            String::new(),
+            format!("{} {block}", "#".repeat(level + 1)),
+            String::new(),
+            "```text".to_owned(),
+            PLACEHOLDER.to_owned(),
+            "```".to_owned(),
+        ];
+        // Keep a blank line between the block and the heading after it.
+        if at == end && end < self.lines.len() {
+            lines.push(String::new());
+        }
+        let to = lines.join("\n");
+        self.lines.splice(
+            at..at,
+            lines.into_iter().map(|text| Line {
+                text,
+                terminator: terminator.clone(),
+            }),
+        );
+
+        Ok(Some(Change {
+            section: Some(section.to_owned()),
+            label: format!("{block} block"),
+            from: String::new(),
+            to,
+            line: at + 1,
+        }))
+    }
+
+    /// The heading line and end of the section titled `title` directly under
+    /// the publicity heading, at `level`.
+    fn publicity_child(
+        &self,
+        title: &str,
+        level: usize,
+        body: &std::ops::Range<usize>,
+        info: &[LineInfo],
+    ) -> Option<(usize, usize)> {
+        let start = body.clone().find(|index| {
+            info[*index].heading == Some(level)
+                && parse_heading(&self.lines[*index].text)
+                    .is_some_and(|(_, found)| found.eq_ignore_ascii_case(title.trim()))
+        })?;
+        let end = (start + 1..body.end)
+            .find(|index| info[*index].heading.is_some_and(|found| found <= level))
+            .unwrap_or(body.end);
+        Some((start, end))
+    }
+
+    /// The document's line ending, for lines it gains.
+    fn terminator(&self) -> String {
+        self.lines
+            .iter()
+            .find(|line| !line.terminator.is_empty())
+            .map_or_else(|| "\n".to_owned(), |line| line.terminator.clone())
     }
 
     /// Replace the contents of the first fenced block after `start`.
@@ -786,10 +920,13 @@ impl Document {
 #[derive(Debug, Serialize)]
 pub struct SocialSection {
     pub platform: String,
+    /// `Post URL`, or an archive section's `Archive post URL`.
     pub post_url: Option<String>,
     pub post_date: Option<String>,
     /// The first fenced block under the platform's `Draft` heading.
     pub draft: Option<String>,
+    /// The first fenced block under its `First Comment Draft` heading.
+    pub first_comment: Option<String>,
 }
 
 const SOCIAL_HEADINGS: &[&str] = &["Social Media & Publicity", "Social Media", "Publicity"];
@@ -837,6 +974,7 @@ impl Document {
                 post_url: None,
                 post_date: None,
                 draft: None,
+                first_comment: None,
             };
             // Archive and other sections share the heading; only a section
             // with a post field or a draft heading is a social platform.
@@ -854,26 +992,34 @@ impl Document {
                             platform_shaped = true;
                             section.post_url = value;
                         }
+                        "Archive post URL" => section.post_url = value,
                         "Post Date" | "Posted" => section.post_date = value,
                         _ => {}
                     }
                 }
-                let is_draft = line_info.heading.is_some()
-                    && parse_heading(text)
-                        .is_some_and(|(_, title)| title.eq_ignore_ascii_case("Draft"));
-                platform_shaped |= is_draft;
-                if is_draft
-                    && section.draft.is_none()
+                let block = match line_info.heading.and_then(|_| parse_heading(text)) {
+                    Some((_, title)) if title.eq_ignore_ascii_case(crate::publicity::DRAFT) => {
+                        &mut section.draft
+                    }
+                    Some((_, title))
+                        if title.eq_ignore_ascii_case(crate::publicity::FIRST_COMMENT) =>
+                    {
+                        &mut section.first_comment
+                    }
+                    _ => continue,
+                };
+                platform_shaped = true;
+                if block.is_none()
                     && let Ok((open, close)) = self.locate_fence(index)
                     && close < end
                 {
-                    let draft = self.lines[open + 1..close]
+                    let text = self.lines[open + 1..close]
                         .iter()
                         .map(|line| line.text.as_str())
                         .collect::<Vec<_>>()
                         .join("\n");
-                    if !is_placeholder(&draft) {
-                        section.draft = Some(draft);
+                    if !is_placeholder_block(&text) {
+                        *block = Some(text);
                     }
                 }
             }
@@ -893,10 +1039,35 @@ pub fn check_single_line(label: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Text for a fenced block stays inside it. A line starting with three
+/// backticks would close the fence early and turn the rest of the text into
+/// record structure, and other control characters have no place in a record.
+pub fn check_block(label: &str, text: &str) -> Result<()> {
+    if text.lines().any(|line| fence_width(line).is_some()) {
+        bail!("{label} must not contain a line starting with ``` (it would end its code block)");
+    }
+    if text
+        .replace("\r\n", "\n")
+        .chars()
+        .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
+    {
+        bail!("{label} must not contain control characters other than line breaks and tabs");
+    }
+    Ok(())
+}
+
 /// An unset field: empty, or a `[To be added]` style placeholder.
 pub fn is_placeholder(value: &str) -> bool {
     let value = value.trim();
     value.is_empty() || value.starts_with('[')
+}
+
+/// An unset draft block: empty, or one bracketed line such as
+/// `[To be added]`. A post may itself start with a bracket, so a block is
+/// judged more strictly than a field.
+fn is_placeholder_block(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty() || (!text.contains('\n') && text.starts_with('[') && text.ends_with(']'))
 }
 
 fn split_lines(source: &str) -> Vec<Line> {
@@ -1313,6 +1484,106 @@ Human notes.
         let rendered = doc.render();
         assert!(rendered.find("### LinkedIn").unwrap() < rendered.find("## Notes").unwrap());
         assert!(rendered.ends_with("Human notes.\n"));
+    }
+
+    #[test]
+    fn adds_sections_and_blocks_at_the_end_of_a_record_without_a_final_newline() {
+        let mut doc = document("## Publicity\n\n### Bluesky\n- **Post URL**: x");
+        doc.add_platform("X").unwrap().unwrap();
+        assert_eq!(
+            doc.render(),
+            "## Publicity\n\n### Bluesky\n- **Post URL**: x\n\n### X\n\n- **Post URL**: [To be added]\n- **Post Date**: [To be added]\n\n#### Draft\n\n```text\n[To be added]\n```\n"
+        );
+
+        let mut doc = document("## Publicity\n\n### X\n- **Post URL**: [To be added]");
+        doc.add_block("X", "Draft").unwrap().unwrap();
+        assert_eq!(
+            doc.render(),
+            "## Publicity\n\n### X\n- **Post URL**: [To be added]\n\n#### Draft\n\n```text\n[To be added]\n```\n"
+        );
+    }
+
+    #[test]
+    fn gives_a_section_a_draft_block_then_a_first_comment_block() {
+        // An X section as older records carry it: fields, and no draft.
+        let source = "## Social Media & Publicity\r\n\r\n### X\r\n\r\n- **Post URL**: [To be added]\r\n\r\n### Bluesky\r\n\r\n#### Draft\r\n\r\n```text\r\nBluesky post.\r\n```\r\n";
+        let mut doc = document(source);
+        assert!(doc.add_block("Mastodon", "Draft").is_err());
+        let change = doc.add_block("x", "Draft").unwrap().unwrap();
+        assert_eq!(change.label, "Draft block");
+        doc.set_draft("X", "Draft", "An X post.\r\nSecond line.")
+            .unwrap();
+        assert!(doc.add_block("X", "Draft").unwrap().is_none());
+        doc.add_block("X", "First Comment Draft").unwrap().unwrap();
+        doc.set_draft("X", "First Comment Draft", "https://youtu.be/dQw4w9WgXcQ")
+            .unwrap();
+        assert_eq!(
+            doc.render(),
+            "## Social Media & Publicity\r\n\r\n### X\r\n\r\n- **Post URL**: [To be added]\r\n\r\n#### Draft\r\n\r\n```text\r\nAn X post.\r\nSecond line.\r\n```\r\n\r\n#### First Comment Draft\r\n\r\n```text\r\nhttps://youtu.be/dQw4w9WgXcQ\r\n```\r\n\r\n### Bluesky\r\n\r\n#### Draft\r\n\r\n```text\r\nBluesky post.\r\n```\r\n"
+        );
+        let x = doc.publicity_section("X").unwrap();
+        assert_eq!(x.draft.as_deref(), Some("An X post.\nSecond line."));
+        assert_eq!(
+            x.first_comment.as_deref(),
+            Some("https://youtu.be/dQw4w9WgXcQ")
+        );
+        let bluesky = doc.publicity_section("Bluesky").unwrap();
+        assert_eq!(bluesky.draft.as_deref(), Some("Bluesky post."));
+        assert_eq!(bluesky.first_comment, None);
+    }
+
+    #[test]
+    fn adds_an_archive_section_that_names_its_topic() {
+        let mut doc = document(PUBLICATION);
+        doc.add_archive("Forum Archive", Some("https://forum.invalid/t/1"))
+            .unwrap()
+            .unwrap();
+        assert!(doc.add_archive("forum archive", None).unwrap().is_none());
+        doc.set_draft("Forum Archive", "Draft", "### Title\n\nAn episode")
+            .unwrap();
+        let rendered = doc.render();
+        assert!(rendered.contains("### Forum Archive\n\n- **Archive post URL**: https://forum.invalid/t/1\n- **Posted**: [To be added]\n\n#### Draft\n\n```text\n### Title\n\nAn episode\n```\n\n## Manual YouTube Studio Steps"), "{rendered}");
+
+        // The post's own headings stay inside its block.
+        let archive = doc.publicity_section("Forum Archive").unwrap();
+        assert_eq!(
+            archive.post_url.as_deref(),
+            Some("https://forum.invalid/t/1")
+        );
+        assert_eq!(archive.draft.as_deref(), Some("### Title\n\nAn episode"));
+        assert!(doc.publicity_section("Title").is_none());
+    }
+
+    #[test]
+    fn a_draft_that_starts_with_a_bracket_is_still_a_draft() {
+        let source = "## Social Media & Publicity\n\n### Bluesky\n\n#### Draft\n\n```text\n[New episode] Out now.\n```\n\n### X\n\n#### Draft\n\n```text\n[To be drafted]\n```\n";
+        let doc = document(source);
+        assert_eq!(
+            doc.publicity_section("Bluesky").unwrap().draft.as_deref(),
+            Some("[New episode] Out now.")
+        );
+        assert_eq!(doc.publicity_section("X").unwrap().draft, None);
+    }
+
+    #[test]
+    fn refuses_draft_text_that_would_leave_its_block() {
+        let mut doc = document(CANONICAL);
+        let before = doc.render();
+        for text in [
+            "A post.\n```\n- **Post URL**: https://forged.invalid",
+            "A post.\n  ````markdown",
+            "A post.\u{7}",
+            "A post.\rforged",
+        ] {
+            let error = doc
+                .set_draft("Bluesky", "Draft", text)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("must not contain"), "{error}");
+        }
+        assert_eq!(doc.render(), before);
+        doc.set_draft("Bluesky", "Draft", "Tabs\tand `code` are fine.\r\n")
+            .unwrap();
     }
 
     #[test]

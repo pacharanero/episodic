@@ -35,6 +35,7 @@ pub struct EpisodeFields {
     pub video_id: Option<String>,
     pub youtube_url: Option<String>,
     pub privacy_status: Option<String>,
+    pub upload_date: Option<String>,
     pub uploaded_file: Option<String>,
 }
 
@@ -127,6 +128,7 @@ pub fn inspect(input: &Path) -> Result<EpisodeReport> {
         video_id: value(&values, "Video ID"),
         youtube_url: value(&values, "YouTube URL"),
         privacy_status: value(&values, "Privacy Status"),
+        upload_date: value(&values, "Upload Date"),
         uploaded_file: value(&values, "Uploaded File"),
     };
     let stage = lifecycle_stage(&episode_path);

@@ -54,15 +54,27 @@ impl<'a> Model<'a> {
     }
 
     /// Send a prompt and return the response.
+    ///
+    /// An empty or blank response is a failure for every provider. Checking
+    /// it here, rather than in each task's contract, matters because some
+    /// tasks add text the model did not write, such as the episode link, and
+    /// that would otherwise turn nothing into a post.
     pub fn complete(&self, prompt: &str) -> Result<String> {
-        match self.profile.provider.as_str() {
+        let response = match self.profile.provider.as_str() {
             "cli" => self.complete_via_cli(prompt),
             "anthropic" => self.complete_via_anthropic(prompt),
             other => bail!(
                 "llm profile '{}' uses provider '{other}', which is not implemented yet; only provider = \"cli\" works today",
                 self.profile_name
             ),
+        }?;
+        if response.trim().is_empty() {
+            bail!(
+                "{} returned empty output; an empty response is a failure, not an artefact",
+                self.describe()
+            );
         }
+        Ok(response)
     }
 
     fn complete_via_anthropic(&self, prompt: &str) -> Result<String> {
@@ -190,14 +202,7 @@ impl<'a> Model<'a> {
             );
         }
 
-        let response = String::from_utf8_lossy(&output.stdout).into_owned();
-        if response.trim().is_empty() {
-            bail!(
-                "{command} returned empty output for profile '{}'; an empty response is a failure, not an artefact",
-                self.profile_name
-            );
-        }
-        Ok(response)
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 }
 

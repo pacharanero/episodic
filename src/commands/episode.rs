@@ -20,8 +20,9 @@ pub fn inspect(path: &Path, format: OutputFormat) -> Result<()> {
 /// configuration. Contacts nothing.
 pub fn links(config_path: &Path, path: &Path, format: OutputFormat) -> Result<()> {
     let config = channel::load(config_path)?;
+    let draftable = crate::publicity::draftable(&channel::workspace_root(config_path)?);
     let report = episode::inspect(path)?;
-    let links = crate::links::for_episode(&config, &report)?;
+    let links = crate::links::for_episode(&config, &draftable, &report)?;
     output::write(format, &links, &links.as_text())
 }
 

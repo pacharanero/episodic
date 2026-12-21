@@ -167,6 +167,9 @@ pub struct MetadataPolicy {
     pub prompt_files: BTreeMap<String, PathBuf>,
 }
 
+/// A platform's draft limits. They apply to the post as it will be
+/// published, including any episode link eps adds, and lengths are counted
+/// as the platform counts them.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SocialLimits {
@@ -182,6 +185,20 @@ pub struct SocialLimits {
     /// Text the draft must include, such as a first-comment pointer.
     #[serde(default)]
     pub must_contain: Option<String>,
+    /// Where eps puts the episode's watch link when it drafts into the
+    /// record. The model never writes it, so the link cannot be mistyped.
+    #[serde(default)]
+    pub episode_link: Option<EpisodeLink>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum EpisodeLink {
+    /// On its own line after the post.
+    End,
+    /// In a `First Comment Draft` block beside the post, for platforms that
+    /// hold links back from posts that carry one.
+    FirstComment,
 }
 
 fn default_chapters_min() -> u32 {

@@ -7,11 +7,14 @@
 //! operation. A model failure must never leave a completed artefact, so
 //! nothing is written until an attempt has passed its task contract.
 
-use crate::channel::{self, MetadataPolicy};
+use crate::channel::{self, EpisodeLink, MetadataPolicy};
 use crate::document::{self, Document};
 use crate::episode;
+use crate::links;
 use crate::llm::{self, MAX_ATTEMPTS, Model};
 use crate::output::{self, OutputFormat};
+use crate::publicity;
+use crate::skeleton;
 use crate::transcript;
 use crate::validate;
 use anyhow::{Context, Result, bail};
@@ -25,7 +28,10 @@ const BLOCK_SECONDS: f64 = 30.0;
 #[derive(Debug, Serialize)]
 pub struct Generated {
     pub task: String,
+    /// The output file, or the episode record when drafting into it.
     pub output_path: Option<PathBuf>,
+    /// The record section the draft goes in, when drafting into the record.
+    pub section: Option<String>,
     pub model: String,
     pub attempts: u32,
     pub applied: bool,
@@ -34,20 +40,29 @@ pub struct Generated {
     /// eventually succeeded still shows what the model got wrong.
     pub rejected: Vec<String>,
     pub content: String,
+    /// The episode link eps adds on its own line after the model's text.
+    pub link_after_post: Option<String>,
+    /// The comment carrying the episode link, for a channel that posts the
+    /// link there rather than in the post.
+    pub first_comment: Option<String>,
 }
 
 impl Generated {
     pub fn as_text(&self) -> String {
+        let destination = self.output_path.as_deref().map(|path| match &self.section {
+            Some(section) => format!("the {section} draft in {}", path.display()),
+            None => path.display().to_string(),
+        });
         if self.skipped {
             return format!(
                 "Already generated: {}\n{}",
-                display_path(self.output_path.as_deref()),
+                destination.unwrap_or_else(|| "standard output".to_owned()),
                 self.content.trim_end()
             );
         }
-        let heading = match (&self.output_path, self.applied) {
-            (Some(path), true) => format!("Wrote {}", path.display()),
-            (Some(path), false) => format!("Would write {}", path.display()),
+        let heading = match (destination, self.applied) {
+            (Some(destination), true) => format!("Wrote {destination}"),
+            (Some(destination), false) => format!("Would write {destination}"),
             (None, _) => format!("Generated {}", self.task),
         };
         let mut lines = vec![format!(
@@ -59,17 +74,22 @@ impl Generated {
                 .iter()
                 .map(|reason| format!("  rejected an attempt: {reason}")),
         );
+        // A dry run shows the prompt, which does not contain the link.
+        if self.attempts == 0
+            && let Some(link) = &self.link_after_post
+        {
+            lines.push(format!(
+                "  eps adds the episode link after the post: {link}"
+            ));
+        }
         lines.push("---".to_owned());
         lines.push(self.content.trim_end().to_owned());
+        if let Some(comment) = &self.first_comment {
+            lines.push("---".to_owned());
+            lines.push(format!("First comment: {comment}"));
+        }
         lines.join("\n")
     }
-}
-
-fn display_path(path: Option<&Path>) -> String {
-    path.map_or_else(
-        || "standard output".to_owned(),
-        |path| path.display().to_string(),
-    )
 }
 
 pub struct Request<'a> {
@@ -82,6 +102,8 @@ pub struct Request<'a> {
     /// Extra template variables, as `name=value`.
     pub variables: &'a [String],
     pub output: Option<&'a Path>,
+    /// Write a social draft into the episode record's block for its platform.
+    pub into_record: bool,
     pub force: bool,
     pub dry_run: bool,
 }
@@ -92,24 +114,81 @@ pub fn generate(request: &Request, format: OutputFormat) -> Result<()> {
     let policy = config.metadata.unwrap_or_default();
     let workspace = channel::workspace_root(request.config_path)?;
 
+    // What the episode decides is settled before any model is asked: the
+    // link eps adds to the post, and whether the record already has a draft.
+    let placement = policy
+        .social
+        .get(request.task)
+        .and_then(|limits| limits.episode_link);
+    let episode = match (request.episode, placement.is_some() || request.into_record) {
+        (Some(path), true) => Some(episode::inspect(path)?),
+        _ => None,
+    };
+    let link = match placement {
+        None => None,
+        Some(placement) => {
+            let report = episode.as_ref().with_context(|| {
+                format!(
+                    "the channel adds the episode link to {}, so pass --episode",
+                    request.task
+                )
+            })?;
+            let link = links::short_watch_url(&report.fields).with_context(|| {
+                format!(
+                    "the channel adds the episode link to {}, but {} has no valid Video ID yet",
+                    request.task,
+                    report.metadata_path.display()
+                )
+            })?;
+            Some((placement, link))
+        }
+    };
+    let (link_after_post, first_comment) = match link {
+        Some((EpisodeLink::End, link)) => (Some(link), None),
+        Some((EpisodeLink::FirstComment, link)) => (None, Some(link)),
+        None => (None, None),
+    };
+    let record = match (request.into_record, &episode) {
+        (false, _) => None,
+        (true, None) => bail!("--into-record needs --episode"),
+        (true, Some(report)) => {
+            let platform = publicity::platform_for_task(request.task).with_context(|| {
+                format!(
+                    "{} has no section in the episode record; write it with --output instead",
+                    request.task
+                )
+            })?;
+            Some((report.metadata_path.clone(), platform.heading))
+        }
+    };
+
+    let skipped = |output_path: &Path, section: Option<&str>, content: String| Generated {
+        task: request.task.to_owned(),
+        output_path: Some(output_path.to_path_buf()),
+        section: section.map(str::to_owned),
+        model: String::new(),
+        attempts: 0,
+        applied: false,
+        skipped: true,
+        rejected: Vec::new(),
+        content,
+        link_after_post: None,
+        first_comment: None,
+    };
+    if let Some((path, heading)) = &record
+        && !request.force
+        && let Some(existing) = Document::read(path)?
+            .publicity_section(heading)
+            .and_then(|section| section.draft)
+    {
+        return report(skipped(path, Some(heading), existing), format);
+    }
     if let Some(output) = request.output
         && !request.force
         && output.metadata().is_ok_and(|meta| meta.len() > 0)
     {
         let content = fs::read_to_string(output)?;
-        return report(
-            Generated {
-                task: request.task.to_owned(),
-                output_path: Some(output.to_path_buf()),
-                model: String::new(),
-                attempts: 0,
-                applied: false,
-                skipped: true,
-                rejected: Vec::new(),
-                content,
-            },
-            format,
-        );
+        return report(skipped(output, None, content), format);
     }
 
     let mut values = llm::config_values(request.config_path)?;
@@ -147,43 +226,211 @@ pub fn generate(request: &Request, format: OutputFormat) -> Result<()> {
 
     let config = channel::load(request.config_path)?;
     let model = Model::for_task(&config, request.task)?;
+    let output_path = match &record {
+        Some((path, _)) => Some(path.clone()),
+        None => request.output.map(Path::to_path_buf),
+    };
+    let section = record.as_ref().map(|(_, heading)| (*heading).to_owned());
 
     if request.dry_run {
         return report(
             Generated {
                 task: request.task.to_owned(),
-                output_path: request.output.map(Path::to_path_buf),
+                output_path,
+                section,
                 model: model.describe(),
                 attempts: 0,
                 applied: false,
                 skipped: false,
                 rejected: Vec::new(),
                 content: prompt,
+                link_after_post,
+                first_comment,
             },
             format,
         );
     }
 
-    let (content, attempts, rejected) =
-        attempt_until_valid(&model, &prompt, request.task, &policy, transcript_end)?;
+    // The contract judges the post as it will be published, link included.
+    let finish = |text: &str| match &link_after_post {
+        Some(link) => publicity::with_link(text, link),
+        None => text.to_owned(),
+    };
+    let (content, attempts, rejected) = attempt_until_valid(
+        &model,
+        &prompt,
+        request.task,
+        &policy,
+        transcript_end,
+        &finish,
+    )?;
 
-    if let Some(output) = request.output {
+    if let Some((path, heading)) = &record {
+        write_into_record(
+            path,
+            &Section::Platform(heading),
+            &content,
+            first_comment.as_deref(),
+            request.force,
+        )?;
+    } else if let Some(output) = request.output {
         write_atomically(output, &content)?;
     }
 
     report(
         Generated {
             task: request.task.to_owned(),
-            output_path: request.output.map(Path::to_path_buf),
+            applied: output_path.is_some(),
+            output_path,
+            section,
             model: model.describe(),
             attempts,
-            applied: request.output.is_some(),
             skipped: false,
             rejected,
             content,
+            link_after_post,
+            first_comment,
         },
         format,
     )
+}
+
+/// The section a draft goes in, so it can be added if the record lacks it.
+enum Section<'a> {
+    Platform(&'a str),
+    Archive {
+        heading: &'a str,
+        topic_url: Option<&'a str>,
+    },
+}
+
+/// Write a post, and the comment carrying its link when there is one, into
+/// the record, adding the section and blocks it lacks. The record is read
+/// again first: generating can take minutes, and the record is a document
+/// people edit.
+fn write_into_record(
+    record: &Path,
+    section: &Section,
+    post: &str,
+    first_comment: Option<&str>,
+    force: bool,
+) -> Result<()> {
+    let mut document = Document::read(record)?;
+    let heading = match section {
+        Section::Platform(heading) => {
+            document.add_platform(heading)?;
+            *heading
+        }
+        Section::Archive { heading, topic_url } => {
+            document.add_archive(heading, *topic_url)?;
+            *heading
+        }
+    };
+    if !force
+        && document
+            .publicity_section(heading)
+            .is_some_and(|found| found.draft.is_some())
+    {
+        bail!(
+            "{} gained a {heading} draft while this one was being prepared, so nothing was written; run again with --force to replace it",
+            record.display()
+        );
+    }
+    document.add_block(heading, publicity::DRAFT)?;
+    document.set_draft(heading, publicity::DRAFT, post)?;
+    if let Some(comment) = first_comment {
+        document.add_block(heading, publicity::FIRST_COMMENT)?;
+        document.set_draft(heading, publicity::FIRST_COMMENT, comment)?;
+    }
+    document.write()
+}
+
+pub struct ArchiveRequest<'a> {
+    pub config_path: &'a Path,
+    pub episode: &'a Path,
+    /// The `[archive.<name>]` destination; optional when there is only one.
+    pub archive: Option<&'a str>,
+    pub into_record: bool,
+    pub force: bool,
+    pub dry_run: bool,
+}
+
+/// An archive post, built from the record rather than generated.
+#[derive(Debug, Serialize)]
+pub struct ArchiveDraft {
+    pub archive: String,
+    /// The record section the post belongs in.
+    pub section: String,
+    /// The episode record, when the post is written into it.
+    pub output_path: Option<PathBuf>,
+    pub applied: bool,
+    pub skipped: bool,
+    pub content: String,
+}
+
+impl ArchiveDraft {
+    pub fn as_text(&self) -> String {
+        let heading = match (&self.output_path, self.skipped, self.applied) {
+            (Some(path), true, _) => format!(
+                "Already drafted: the {} draft in {}",
+                self.section,
+                path.display()
+            ),
+            (Some(path), false, true) => {
+                format!("Wrote the {} draft in {}", self.section, path.display())
+            }
+            (Some(path), false, false) => format!(
+                "Would write the {} draft in {}",
+                self.section,
+                path.display()
+            ),
+            (None, _, _) => format!("Archive post for [archive.{}]", self.archive),
+        };
+        format!("{heading}\n---\n{}", self.content.trim_end())
+    }
+}
+
+/// Build an episode's archive post, and write it into the record when
+/// asked. Nothing is generated: the post is the record's title, watch link
+/// and formatted description in the archive threads' layout.
+pub fn archive(request: &ArchiveRequest, format: OutputFormat) -> Result<()> {
+    let config = channel::load(request.config_path)?;
+    let (name, target) = publicity::archive(&config, request.archive)?;
+    let section = skeleton::archive_heading(name);
+    let report = episode::inspect(request.episode)?;
+    let output_path = request.into_record.then(|| report.metadata_path.clone());
+    let existing = match &output_path {
+        Some(path) if !request.force => Document::read(path)?
+            .publicity_section(&section)
+            .and_then(|found| found.draft),
+        _ => None,
+    };
+    let (content, skipped) = match existing {
+        Some(existing) => (existing, true),
+        None => (publicity::archive_post(&report)?, false),
+    };
+    let applied = output_path.is_some() && !skipped && !request.dry_run;
+    if applied {
+        write_into_record(
+            &report.metadata_path,
+            &Section::Archive {
+                heading: &section,
+                topic_url: target.topic_url.as_deref(),
+            },
+            &content,
+            None,
+            request.force,
+        )?;
+    }
+    let draft = ArchiveDraft {
+        archive: name.to_owned(),
+        section,
+        output_path,
+        applied,
+        skipped,
+        content,
+    };
+    output::write(format, &draft, &draft.as_text())
 }
 
 /// Ask the model until an answer passes, or give up.
@@ -198,6 +445,7 @@ fn attempt_until_valid(
     task: &str,
     policy: &MetadataPolicy,
     transcript_end: Option<u64>,
+    finish: &dyn Fn(&str) -> String,
 ) -> Result<(String, u32, Vec<String>)> {
     let mut rejected = Vec::new();
     for attempt in 1..=MAX_ATTEMPTS {
@@ -213,7 +461,7 @@ fn attempt_until_valid(
             }
             Err(error) => return Err(error),
         };
-        let content = response.trim().to_owned();
+        let content = finish(response.trim());
         match validate::check(task, &content, policy, transcript_end) {
             Ok(()) => return Ok((content, attempt, rejected)),
             Err(error) => rejected.push(format!("{error:#}")),
