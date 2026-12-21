@@ -67,16 +67,18 @@ type Flow = ReturnType<typeof useActionFlow>;
  * The buttons and messages of an action flow: preview, the dry run's plan,
  * the named run button with its safety class, then the job as it runs.
  */
-export function ActionControls({ flow, previewLabel, runLabel, cancelLabel, safety, incomplete, submit = false, done }: {
+export function ActionControls({ flow, previewLabel, runLabel, cancelLabel, safety, incomplete = '', submit = false, note, done }: {
   flow: Flow;
   previewLabel: string;
   runLabel: string;
   cancelLabel: string;
   safety: Safety;
   /** Why the preview button is disabled while the inputs are incomplete. */
-  incomplete: string;
+  incomplete?: string;
   /** The preview button submits its form, so Enter previews. Enter never runs. */
   submit?: boolean;
+  /** Said under the dry run, just before the run button. */
+  note?: ReactNode;
   /** Controls to offer once the job has succeeded. */
   done?: (job: Job) => ReactNode;
 }) {
@@ -95,17 +97,20 @@ export function ActionControls({ flow, previewLabel, runLabel, cancelLabel, safe
       <PlanSummary plan={plan} />
       <CommandLine command={plan.command} />
     </div>}
-    {(step.kind === 'planned' || step.kind === 'starting') && !skipped && <Group gap="sm">
-      <Button variant="filled" leftSection={<Play size={16} />} loading={step.kind === 'starting'} onClick={() => void flow.run()}>{runLabel}</Button>
-      <SafetyLabel safety={safety} />
-    </Group>}
+    {(step.kind === 'planned' || step.kind === 'starting') && !skipped && <>
+      {note}
+      <Group gap="sm">
+        <Button variant="filled" leftSection={<Play size={16} />} loading={step.kind === 'starting'} onClick={() => void flow.run()}>{runLabel}</Button>
+        <SafetyLabel safety={safety} />
+      </Group>
+    </>}
     {step.kind === 'started' && (job
       ? <JobStatus job={job} cancelLabel={cancelLabel} />
       : flow.lost
         ? <Alert color="yellow" role="alert">This job is no longer listed. The eps gui server may have restarted; check the episode folder before running it again.</Alert>
         : <p className="muted" role="status">Starting…</p>)}
     {job?.state === 'succeeded' && done?.(job)}
-    {flow.retry && <Button variant="default" leftSection={<RotateCcw size={16} />} onClick={flow.reset}>Preview again</Button>}
+    {flow.retry && <Group gap="sm"><Button variant="default" leftSection={<RotateCcw size={16} />} onClick={flow.reset}>Preview again</Button></Group>}
   </div>;
 }
 

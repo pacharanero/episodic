@@ -140,12 +140,15 @@ fn gui_serves_only_authenticated_read_only_workspace_data() {
             .status(),
         404
     );
-    assert_eq!(value["api_version"], 4);
+    assert_eq!(value["api_version"], 5);
     assert_eq!(
         value["actions"],
         json!([
             { "action": "episode_new", "command": "episode/new", "safety": "local_write" },
             { "action": "audio_process", "command": "audio/process", "safety": "local_write" },
+            { "action": "metadata_social", "command": "metadata/social", "safety": "local_write" },
+            { "action": "metadata_archive", "command": "metadata/archive", "safety": "local_write" },
+            { "action": "episode_mark_posted", "command": "episode/mark-posted", "safety": "local_write" },
         ])
     );
     // A rebuild of the frontend while the server runs must not reach it: a
@@ -597,4 +600,212 @@ fn gui_runs_typed_local_actions_as_jobs_after_a_dry_run() {
     std::thread::sleep(Duration::from_millis(2500).saturating_sub(last_start.elapsed()));
     assert_eq!(markers(&marks, "survived-"), 0, "FFmpeg outlived its job");
     assert!(!output.exists());
+}
+
+/// Answers every prompt with one post, keeping the prompt and a count of
+/// calls beside itself.
+#[cfg(unix)]
+const SCRIPTED_MODEL: &str = r#"
+here="$(dirname "$0")"
+echo called >> "$here/calls"
+cat > "$here/prompt"
+printf 'A post about the episode.\n'
+"#;
+
+#[cfg(unix)]
+#[test]
+fn gui_drafts_and_records_posts_in_the_episode_record() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path();
+    let tools = workspace.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let model = fake(&tools, "fake-model", SCRIPTED_MODEL);
+    let calls =
+        || std::fs::read_to_string(tools.join("calls")).map_or(0, |calls| calls.lines().count());
+    let config = workspace.join("eps.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[channel]\nid='fixture'\nname='Fixture channel'\ntimezone='Europe/London'\n\n[archive.forum]\ntopic_url='https://forum.invalid/t/1'\n\n[llm]\ndefault_profile='test'\n\n[llm.profiles.test]\nprovider='cli'\ncommand='{}'\nmodel='scripted'\ntimeout_seconds=30\n\n[metadata.social.x-draft]\nmax_characters=280\nurls=1\nepisode_link='end'\n",
+            model.display()
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(workspace.join("prompts")).unwrap();
+    std::fs::write(
+        workspace.join("prompts/x-draft.md"),
+        "Draft a post about {{title}}.\n\n{{transcript}}\n",
+    )
+    .unwrap();
+    let eps = |arguments: &[&str]| {
+        let output = Command::new(cargo_bin!("eps"))
+            .arg("--config")
+            .arg(&config)
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let base = "2026.12.21-drafting-fixture";
+    eps(&["episode", "new", "2026-12-21", "Drafting fixture"]);
+    let episode = workspace.join("episodes/in-planning").join(base);
+    let record = episode.join(format!("{base}.episode-data.md"));
+    eps(&[
+        "episode",
+        "set",
+        episode.to_str().unwrap(),
+        "Video ID=dQw4w9WgXcQ",
+    ]);
+    std::fs::write(
+        episode.join(format!("{base}.srt")),
+        "1\n00:00:00,000 --> 00:00:05,000\nRural broadband matters.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        episode.join(format!("{base}.youtube-description.txt")),
+        "An episode about rural broadband.\n",
+    )
+    .unwrap();
+    let assets = workspace.join("frontend");
+    std::fs::create_dir_all(&assets).unwrap();
+    std::fs::write(assets.join("index.html"), "<h1>Workbench</h1>").unwrap();
+
+    let (_server, root, token) = serve(&config, &assets, &[]);
+    let client = client();
+    let post = |path: &str, body: &Value| {
+        client
+            .post(format!("{root}{path}"))
+            .bearer_auth(&token)
+            .json(body)
+            .send()
+            .unwrap()
+    };
+    let run = |body: &Value| {
+        let response = post("api/jobs", body);
+        assert_eq!(response.status(), 202, "{body}");
+        let id = response.json::<Value>().unwrap()["id"].as_u64().unwrap();
+        let detail = settle(&client, &root, &token, id);
+        assert_eq!(detail["job"]["state"], "succeeded", "{detail}");
+        detail["job"].clone()
+    };
+    let publicity = |platform: &str| -> Value {
+        let board: Value = client
+            .get(format!("{root}api/workspace"))
+            .bearer_auth(&token)
+            .send()
+            .unwrap()
+            .json()
+            .unwrap();
+        board["episodes"][0]["links"]["publicity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["platform"] == platform)
+            .unwrap_or_else(|| panic!("no {platform} in {board}"))
+            .clone()
+    };
+
+    // The page learns what each destination can do from the links.
+    assert_eq!(
+        publicity("X")["drafting"],
+        json!({ "kind": "social", "task": "x-draft" })
+    );
+    assert_eq!(publicity("LinkedIn")["drafting"], Value::Null);
+    assert_eq!(
+        publicity("Forum Archive")["drafting"],
+        json!({ "kind": "archive", "archive": "forum" })
+    );
+
+    // Drafting: the dry run names the model and asks it nothing. The
+    // captions reach the prompt.
+    let draft = json!({ "action": "metadata_social", "episode": base, "task": "x-draft" });
+    let before = std::fs::read_to_string(&record).unwrap();
+    let preview: Value = post("api/plan", &draft).json().unwrap();
+    assert_eq!(preview["safety"], "local_write", "{preview}");
+    assert_eq!(
+        preview["plan"]["routing"],
+        json!({ "profile": "test", "provider": "cli", "model": "scripted" })
+    );
+    assert_eq!(
+        preview["plan"]["link_after_post"],
+        "https://youtu.be/dQw4w9WgXcQ"
+    );
+    assert!(
+        preview["plan"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Rural broadband matters."),
+        "{preview}"
+    );
+    assert_eq!(calls(), 0);
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), before);
+
+    let job = run(&draft);
+    assert_eq!(
+        (job["label"].as_str(), job["section"].as_str()),
+        (Some("Draft the X post"), Some("X"))
+    );
+    assert_eq!(
+        job["result"]["content"],
+        "A post about the episode.\n\nhttps://youtu.be/dQw4w9WgXcQ"
+    );
+    assert_eq!(calls(), 1);
+    assert_eq!(publicity("X")["text_source"], "draft");
+    // A draft in the record is kept unless the page asks to replace it.
+    let kept: Value = post("api/plan", &draft).json().unwrap();
+    assert_eq!(kept["plan"]["skipped"], true, "{kept}");
+    let replace =
+        json!({ "action": "metadata_social", "episode": base, "task": "x-draft", "replace": true });
+    let replacing: Value = post("api/plan", &replace).json().unwrap();
+    assert_eq!(replacing["plan"]["skipped"], false, "{replacing}");
+    assert!(replacing["command"].as_str().unwrap().contains(" --force "));
+
+    // The archive post is built from the record, with no model.
+    let archive = json!({ "action": "metadata_archive", "episode": base, "archive": "forum" });
+    let preview: Value = post("api/plan", &archive).json().unwrap();
+    let content = preview["plan"]["content"].as_str().unwrap();
+    assert!(
+        content.starts_with("### Title\n\nDrafting fixture\n\n### Video\n\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+        "{content}"
+    );
+    run(&archive);
+    assert_eq!(publicity("Forum Archive")["text"], content);
+    assert_eq!(calls(), 1);
+
+    // Recording a post by hand: its address, in the section it belongs to.
+    let x = "https://x.com/fixture/status/1";
+    let posted =
+        json!({ "action": "episode_mark_posted", "episode": base, "destination": "X", "url": x });
+    let preview: Value = post("api/plan", &posted).json().unwrap();
+    assert_eq!(
+        preview["plan"]["changes"].as_array().unwrap().len(),
+        2,
+        "{preview}"
+    );
+    run(&posted);
+    assert_eq!(publicity("X")["post_url"]["url"], x);
+    let forum = "https://forum.invalid/t/1/9";
+    run(
+        &json!({ "action": "episode_mark_posted", "episode": base, "destination": "Forum Archive", "url": forum }),
+    );
+    assert_eq!(publicity("Forum Archive")["post_url"]["url"], forum);
+
+    // Nothing the episode does not offer, and only https addresses.
+    for body in [
+        json!({ "action": "metadata_social", "episode": base, "task": "linkedin-draft" }),
+        json!({ "action": "metadata_social", "episode": base, "task": "chapters" }),
+        json!({ "action": "metadata_social", "episode": base, "task": "x-draft", "force": true }),
+        json!({ "action": "metadata_archive", "episode": base, "archive": "elsewhere" }),
+        json!({ "action": "episode_mark_posted", "episode": base, "destination": "LinkedIn", "url": "http://www.linkedin.com/x" }),
+        json!({ "action": "episode_mark_posted", "episode": base, "destination": "Threads", "url": "https://www.threads.net/@a/post/1" }),
+        json!({ "action": "episode_mark_posted", "episode": base, "destination": "X", "url": x, "date": "2026-12-21" }),
+    ] {
+        assert_eq!(post("api/plan", &body).status(), 422, "{body}");
+        assert_eq!(post("api/jobs", &body).status(), 422, "{body}");
+    }
+    assert_eq!(calls(), 1);
 }

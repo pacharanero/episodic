@@ -28,6 +28,15 @@ pub struct Model<'a> {
     profile: &'a LlmProfile,
 }
 
+/// The profile, provider and model a task runs on, reported before it runs
+/// so no surface has to work the routing out for itself (D14).
+#[derive(Debug, serde::Serialize)]
+pub struct Routing {
+    pub profile: String,
+    pub provider: String,
+    pub model: String,
+}
+
 impl<'a> Model<'a> {
     /// Resolve the profile a task is routed to, falling back to the default.
     pub fn for_task(config: &'a ChannelConfig, task: &str) -> Result<Self> {
@@ -51,6 +60,14 @@ impl<'a> Model<'a> {
 
     pub fn describe(&self) -> String {
         format!("{} ({})", self.profile_name, self.profile.model)
+    }
+
+    pub fn routing(&self) -> Routing {
+        Routing {
+            profile: self.profile_name.clone(),
+            provider: self.profile.provider.clone(),
+            model: self.profile.model.clone(),
+        }
     }
 
     /// Send a prompt and return the response.

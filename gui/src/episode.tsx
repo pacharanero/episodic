@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, CopyButton, Group, Modal, ScrollArea, Table, Title } from '@mantine/core';
-import { ArrowLeft, Check, ClipboardCopy, Copy, ExternalLink, Eye, FolderOpen } from 'lucide-react';
-import { framePath, loadPreview, thumbnailPath, type Entry, type Link, type Preview, type Publicity, type Safety } from './api';
-import { UploadMasterSection } from './actions';
+import { Alert, Button, CopyButton, Group, Modal, ScrollArea, Table, TextInput, Title } from '@mantine/core';
+import { ArrowLeft, Check, ClipboardCopy, Copy, ExternalLink, Eye, FolderOpen, Link2 } from 'lucide-react';
+import { FINISHED, framePath, loadPreview, thumbnailPath, type Action, type Drafting, type Entry, type Job, type Link, type Preview, type Publicity, type Safety, type Workspace } from './api';
+import { ActionControls, safetyOf, UploadMasterSection, useActionFlow } from './actions';
 import { AuthImage, IconLink, LabelledLink, MilestoneList, milestoneSummary } from './components';
+import { JobStatus, useJobs } from './jobs';
 import { TranscriptSection } from './transcript';
+
+type Actions = Workspace['actions'];
 
 /** Artefact kinds the server can preview as text. */
 const PREVIEWABLE = new Set(['metadata', 'show_notes', 'chapters', 'tags', 'description', 'captions']);
@@ -21,7 +24,7 @@ const ARTEFACT_LABELS: Record<string, string> = {
   thumbnail: 'Thumbnail',
 };
 
-export function EpisodeView({ item, back, safety }: { item: Entry; back: () => void; safety: Safety }) {
+export function EpisodeView({ item, back, actions }: { item: Entry; back: () => void; actions: Actions }) {
   const report = item.report;
   const heading = useRef<HTMLHeadingElement>(null);
   const [preview, setPreview] = useState<{ kind: string; label: string } | null>(null);
@@ -63,7 +66,7 @@ export function EpisodeView({ item, back, safety }: { item: Entry; back: () => v
             <MilestoneList milestones={report.milestones} />
           </section>
 
-          <UploadMasterSection key={base} item={item} safety={safety} />
+          <UploadMasterSection key={base} item={item} safety={safetyOf(actions, 'audio_process')} />
 
           <section aria-labelledby="thumbnail">
             <h3 id="thumbnail">Thumbnail</h3>
@@ -107,7 +110,7 @@ export function EpisodeView({ item, back, safety }: { item: Entry; back: () => v
             {report.findings.length === 0 ? <p>No findings from local inspection.</p> : <ul>{report.findings.map(finding => <li key={`${finding.code}:${finding.message}`}><strong className="status" data-status={finding.severity}>{finding.severity}: </strong>{finding.message}</li>)}</ul>}
           </section>
         </>}
-        <p className="muted">Transcription, generation, lifecycle moves and YouTube publication still run from the command line.</p>
+        <p className="muted">Transcription, chapters, tags and descriptions, lifecycle moves and YouTube publication still run from the command line.</p>
       </div>
 
       <aside className="tools" aria-labelledby="links-and-tools">
@@ -119,8 +122,8 @@ export function EpisodeView({ item, back, safety }: { item: Entry; back: () => v
           <h4 id="publicity">Publicity</h4>
           {item.links.publicity.length === 0
             ? <p className="muted">No publicity sections in the episode record.</p>
-            : item.links.publicity.map(entry => <PublicityItem key={entry.platform} item={entry} />)}
-          <p className="muted">Compose opens the platform's own composer with the text filled in. Where a composer cannot be filled in, copy and open copies the text first, for you to paste. Nothing is posted from here.</p>
+            : item.links.publicity.map(entry => <PublicityItem key={`${base}:${entry.platform}`} base={base} item={entry} actions={actions} />)}
+          <p className="muted">Compose opens the platform's own composer with the text filled in. Where a composer cannot be filled in, copy and open copies the text first, for you to paste. Nothing is posted from here: once you have posted, record the post's address.</p>
         </section>
       </aside>
     </div>
@@ -145,7 +148,7 @@ function LinkGroup({ title, links, empty, copyable }: { title: string; links: Li
   </section>;
 }
 
-function PublicityItem({ item }: { item: Publicity }) {
+function PublicityItem({ item, base, actions }: { item: Publicity; base: string; actions: Actions }) {
   const over = item.max_characters !== null && item.characters > item.max_characters;
   const posted = item.post_url !== null || item.post_date !== null;
   return <div className="publicity" data-platform={item.platform.toLowerCase()}>
@@ -160,7 +163,7 @@ function PublicityItem({ item }: { item: Publicity }) {
         <p className="publicity-text">{item.text}</p>
         <p className="muted">
           <span className={over ? 'status' : undefined} data-status={over ? 'error' : undefined}>
-            {item.characters}{item.max_characters !== null && ` / ${item.max_characters}`} characters
+            {item.characters}{item.max_characters !== null && ` / ${item.max_characters}`} characters{item.counting && ` ${item.counting}`}
           </span>
           {item.text_source === 'title_and_link' && ' · no draft in the record; title and watch link'}
         </p>
@@ -174,7 +177,79 @@ function PublicityItem({ item }: { item: Publicity }) {
         </Group>
       </>
       : <p className="muted">No draft yet, and no video ID to share.</p>}
+    {item.first_comment && <FirstComment text={item.first_comment} />}
+    {item.drafting && !posted && <DraftPost item={item} drafting={item.drafting} base={base}
+      safety={safetyOf(actions, item.drafting.kind === 'social' ? 'metadata_social' : 'metadata_archive')} />}
+    {item.post_url === null && item.text !== null && <RecordPost item={item} base={base} safety={safetyOf(actions, 'episode_mark_posted')} />}
   </div>;
+}
+
+/** The comment that carries the episode link, for a channel that posts the link there. */
+function FirstComment({ text }: { text: string }) {
+  return <div className="first-comment">
+    <span className="publicity-label">First comment</span>
+    <p className="publicity-text">{text}</p>
+    <CopyButton value={text}>{({ copied, copy }) =>
+      <Button variant="default" size="compact-sm" onClick={copy} leftSection={copied ? <Check size={14} /> : <Copy size={14} />}>{copied ? 'Copied' : 'Copy comment'}</Button>}
+    </CopyButton>
+  </div>;
+}
+
+/**
+ * A job on this destination that this view did not start: from another tab,
+ * or before the episode was reopened.
+ */
+function useEarlierJob(base: string, section: string, kinds: Action['action'][], own: number | undefined): Job | undefined {
+  const { jobs } = useJobs();
+  return jobs.find(job => kinds.includes(job.action) && job.episode === base && job.section?.toLowerCase() === section.toLowerCase()
+    && !FINISHED.has(job.state) && job.id !== own);
+}
+
+const DRAFTING: Action['action'][] = ['metadata_social', 'metadata_archive'];
+
+/**
+ * Drafting a destination's post into the record: written by the channel's
+ * model for a platform, built from the record for an archive. A draft
+ * already there is replaced only from a button that says so.
+ */
+function DraftPost({ item, drafting, base, safety }: { item: Publicity; drafting: Drafting; base: string; safety: Safety }) {
+  const replace = item.text_source === 'draft';
+  const action: Action = drafting.kind === 'social'
+    ? { action: 'metadata_social', episode: base, task: drafting.task, replace }
+    : { action: 'metadata_archive', episode: base, archive: drafting.archive, replace };
+  const flow = useActionFlow(action);
+  const earlier = useEarlierJob(base, item.platform, DRAFTING, flow.job?.id);
+  if (earlier) return <JobStatus job={earlier} cancelLabel="Cancel drafting" />;
+  return <ActionControls flow={flow} safety={safety} cancelLabel="Cancel drafting"
+    previewLabel={replace ? 'Preview a new draft' : 'Preview drafting'}
+    runLabel={replace ? `Replace the ${item.platform} draft` : `Draft the ${item.platform} post`}
+    note={replace && <p className="action-note status" data-status="warning">This replaces the draft in the record, with any edits made to it.</p>}
+    done={() => <Group gap="sm"><Button variant="subtle" size="compact-sm" onClick={flow.reset}>Draft again</Button></Group>} />;
+}
+
+/** Recording the address of a post published by hand. */
+function RecordPost({ item, base, safety }: { item: Publicity; base: string; safety: Safety }) {
+  const [opened, setOpened] = useState(false);
+  const [url, setUrl] = useState('');
+  const address = url.trim();
+  const action: Action | null = /^https:\/\/\S+$/.test(address)
+    ? { action: 'episode_mark_posted', episode: base, destination: item.platform, url: address }
+    : null;
+  const flow = useActionFlow(action);
+  const earlier = useEarlierJob(base, item.platform, ['episode_mark_posted'], flow.job?.id);
+  if (earlier) return <JobStatus job={earlier} cancelLabel="Cancel recording" />;
+  if (!opened) {
+    return <Group gap="xs" className="record-post">
+      <Button variant="subtle" size="compact-sm" leftSection={<Link2 size={14} />} onClick={() => setOpened(true)}>Record the post</Button>
+    </Group>;
+  }
+  return <form className="action-form record-post" onSubmit={event => { event.preventDefault(); void flow.preview(); }}>
+    {/* Opened by the button just pressed, so focus follows it here. */}
+    <TextInput label={`Address of the ${item.platform} post`} placeholder="https://" type="url" inputMode="url" autoComplete="off" autoFocus
+      value={url} disabled={flow.locked} onChange={event => setUrl(event.currentTarget.value)} />
+    <ActionControls flow={flow} submit safety={safety} previewLabel="Preview" runLabel={`Record the ${item.platform} post`} cancelLabel="Cancel recording"
+      incomplete="Paste the post's address, starting https://." />
+  </form>;
 }
 
 /**

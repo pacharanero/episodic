@@ -141,7 +141,7 @@ Episode cards and default Mantine controls have small corners, using the shared 
 
 ### Buttons
 
-Default bordered Mantine buttons provide Jobs, Channel, Refresh, New episode, the Preview step of each action and recorded external links. Return, copy, show and hide actions use the subtle variant. The one filled button is the step in an action flow that changes files, named for what it does (Create episode, Process audio), with the command's safety class beside it as a status label; it appears only after the dry run. Controls retain native Mantine hover, disabled and loading treatments; Refresh, Preview and the filled button show their loading state. Lucide icons are 16px and accompany text.
+Default bordered Mantine buttons provide Jobs, Channel, Refresh, New episode, the Preview step of each action and recorded external links. Return, copy, show and hide actions use the subtle variant. The one filled button is the step in an action flow that changes files, named for what it does (Create episode, Process audio, Draft the X post, Record the X post), with the command's safety class beside it as a status label; it appears only after the dry run. A step that replaces something (Replace the X draft) says so in warning text directly above that button. Record the post is a subtle button that opens its address field in place and moves focus into it. Controls retain native Mantine hover, disabled and loading treatments; Refresh, Preview and the filled button show their loading state. Lucide icons are 16px and accompany text.
 
 ### Episode cards
 

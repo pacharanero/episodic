@@ -8,10 +8,10 @@
 //! action names inside the workspace, checks the command's safety class in
 //! the registry, and builds the command line itself.
 
-use super::locate;
+use super::{contained, locate};
 use crate::cli::Cli;
 use crate::command_registry::{Registry, Safety};
-use crate::milestone;
+use crate::{channel, links, milestone, publicity, skeleton};
 use anyhow::{Context, Result, bail};
 use clap::CommandFactory;
 use serde::{Deserialize, Serialize};
@@ -35,12 +35,38 @@ pub enum Action {
     /// `audio process`: the upload master, from a media file in the episode
     /// folder.
     AudioProcess { episode: String, source: String },
+    /// `metadata social`: a model drafts one platform's post into the
+    /// episode record, from the record and the episode's captions.
+    MetadataSocial {
+        episode: String,
+        task: String,
+        /// Replace the draft already in the record.
+        #[serde(default)]
+        replace: bool,
+    },
+    /// `metadata archive`: the archive post, built from the record.
+    MetadataArchive {
+        episode: String,
+        archive: String,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// `episode mark-posted`: the address of a post published by hand, in
+    /// one of the destinations the episode's links offer.
+    EpisodeMarkPosted {
+        episode: String,
+        destination: String,
+        url: String,
+    },
 }
 
 /// Each action's name and the registry command it runs.
 const COMMANDS: &[(&str, &[&str])] = &[
     ("episode_new", &["episode", "new"]),
     ("audio_process", &["audio", "process"]),
+    ("metadata_social", &["metadata", "social"]),
+    ("metadata_archive", &["metadata", "archive"]),
+    ("episode_mark_posted", &["episode", "mark-posted"]),
 ];
 
 /// An action the page can offer, with the safety class it shows beside it.
@@ -77,6 +103,9 @@ pub struct Resolved {
     pub queue: String,
     pub episode: Option<String>,
     pub label: String,
+    /// The section of the episode record the action writes, when it writes
+    /// one.
+    pub section: Option<String>,
 }
 
 impl Action {
@@ -84,6 +113,9 @@ impl Action {
         match self {
             Self::EpisodeNew { .. } => "episode_new",
             Self::AudioProcess { .. } => "audio_process",
+            Self::MetadataSocial { .. } => "metadata_social",
+            Self::MetadataArchive { .. } => "metadata_archive",
+            Self::EpisodeMarkPosted { .. } => "episode_mark_posted",
         }
     }
 
@@ -103,7 +135,7 @@ impl Action {
             bail!("{} is not a local step", command.join(" "));
         }
 
-        let (arguments, queue, episode, label) = match self {
+        let (arguments, queue, episode, label, section) = match self {
             Self::EpisodeNew { date, title, guest } => {
                 let guest = guest.as_deref().map(str::trim).filter(|g| !g.is_empty());
                 for (name, value) in [
@@ -127,6 +159,7 @@ impl Action {
                     "new-episode".to_owned(),
                     None,
                     format!("New episode: {}", title.trim()),
+                    None,
                 )
             }
             Self::AudioProcess { episode, source } => {
@@ -137,14 +170,115 @@ impl Action {
                 {
                     bail!("{source} is not a media file in this episode's folder");
                 }
-                let mut output = OsString::from("--output=");
-                output.push(folder.join(format!("{episode}.processed.mp4")));
-                let arguments = vec![output, "--".into(), folder.join(source).into()];
+                let output = folder.join(format!("{episode}.processed.mp4"));
+                let arguments = vec![
+                    option("--output=", &output),
+                    "--".into(),
+                    folder.join(source).into(),
+                ];
                 (
                     arguments,
                     format!("episode:{episode}"),
                     Some(episode.clone()),
                     format!("Process audio from {source}"),
+                    None,
+                )
+            }
+            Self::MetadataSocial {
+                episode,
+                task,
+                replace,
+            } => {
+                let folder = locate(config, episode).context("episode not found")?;
+                let platform = publicity::draftable(&channel::workspace_root(config)?)
+                    .into_iter()
+                    .find(|platform| platform.task == task)
+                    .context("this workspace has no drafting prompt for that platform")?;
+                let mut arguments = vec![option("--episode=", &folder), "--into-record".into()];
+                // Drafting prompts take the transcript from the captions.
+                if let Ok(captions) = contained(&folder, &format!("{episode}.srt")) {
+                    arguments.push(option("--transcript=", &captions));
+                }
+                if *replace {
+                    arguments.push("--force".into());
+                }
+                arguments.extend(["--", platform.task].map(OsString::from));
+                (
+                    arguments,
+                    format!("episode:{episode}"),
+                    Some(episode.clone()),
+                    format!(
+                        "{} the {} post",
+                        if *replace { "Redraft" } else { "Draft" },
+                        platform.heading
+                    ),
+                    Some(platform.heading.to_owned()),
+                )
+            }
+            Self::MetadataArchive {
+                episode,
+                archive,
+                replace,
+            } => {
+                let folder = locate(config, episode).context("episode not found")?;
+                let channel = channel::load(config)?;
+                let (name, _) = channel
+                    .archive
+                    .get_key_value(archive)
+                    .context("the channel configures no such archive")?;
+                let mut arguments = vec![
+                    OsString::from(format!("--archive={name}")),
+                    "--into-record".into(),
+                ];
+                if *replace {
+                    arguments.push("--force".into());
+                }
+                arguments.extend(["--".into(), folder.into()]);
+                let heading = skeleton::archive_heading(name);
+                (
+                    arguments,
+                    format!("episode:{episode}"),
+                    Some(episode.clone()),
+                    format!(
+                        "{} the {heading} post",
+                        if *replace { "Redraft" } else { "Draft" }
+                    ),
+                    Some(heading),
+                )
+            }
+            Self::EpisodeMarkPosted {
+                episode,
+                destination,
+                url,
+            } => {
+                let folder = locate(config, episode).context("episode not found")?;
+                let url = url.trim();
+                if !links::is_safe_url(url) {
+                    bail!("Enter the post's address as one link starting https://");
+                }
+                // Only a destination the links panel offers, so no other
+                // section can be added to the record.
+                let channel = channel::load(config)?;
+                let draftable = publicity::draftable(&channel::workspace_root(config)?);
+                let report = crate::episode::inspect(&folder)?;
+                let section = links::for_episode(&channel, &draftable, &report)?
+                    .publicity
+                    .into_iter()
+                    .map(|item| item.platform)
+                    .find(|platform| platform == destination)
+                    .context("not a publicity destination of this episode")?;
+                let arguments = vec![
+                    OsString::from("--"),
+                    folder.into_os_string(),
+                    OsString::from(&section),
+                    OsString::from(url),
+                ];
+                (
+                    arguments,
+                    format!("episode:{episode}"),
+                    Some(episode.clone()),
+                    format!("Record the {section} post"),
+                    Some(section),
                 )
             }
         };
@@ -156,8 +290,16 @@ impl Action {
             queue,
             episode,
             label,
+            section,
         })
     }
+}
+
+/// `--name=<path>`, one argument, so a path is never read as an option.
+fn option(name: &str, path: &Path) -> OsString {
+    let mut option = OsString::from(name);
+    option.push(path);
+    option
 }
 
 /// The registry ID and safety class of a command.
@@ -185,15 +327,145 @@ mod tests {
 
     #[test]
     fn only_known_actions_and_fields_are_accepted() {
-        assert!(parse(r#"{"action":"episode_new","date":"2026-12-21","title":"T"}"#).is_ok());
+        for accepted in [
+            r#"{"action":"episode_new","date":"2026-12-21","title":"T"}"#,
+            r#"{"action":"metadata_social","episode":"e","task":"x-draft"}"#,
+            r#"{"action":"metadata_archive","episode":"e","archive":"forum","replace":true}"#,
+            r#"{"action":"episode_mark_posted","episode":"e","destination":"X","url":"https://x.com/a"}"#,
+        ] {
+            assert!(parse(accepted).is_ok(), "refused {accepted}");
+        }
         for refused in [
             r#"{"action":"cleanup_apply","episode":"x"}"#,
             r#"{"action":"episode_new","date":"2026-12-21","title":"T","force":true}"#,
             r#"{"action":"audio_process","episode":"x","source":"y","output":"/etc/x"}"#,
             r#"{"date":"2026-12-21","title":"T"}"#,
+            r#"{"action":"metadata_social","episode":"e","task":"x-draft","force":true}"#,
+            r#"{"action":"metadata_social","episode":"e","task":"x-draft","transcript":"/etc/passwd"}"#,
+            r#"{"action":"episode_mark_posted","episode":"e","destination":"X","url":"https://x.com/a","date":"2026-12-21"}"#,
         ] {
             assert!(parse(refused).is_err(), "accepted {refused}");
         }
+    }
+
+    #[test]
+    fn drafting_and_recording_name_only_what_the_episode_offers() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("eps.toml");
+        fs::write(
+            &config,
+            "[channel]\nid='t'\nname='T'\ntimezone='Europe/London'\n[archive.forum]\ntopic_url='https://forum.invalid/t/1'\n",
+        )
+        .unwrap();
+        fs::create_dir_all(temp.path().join("prompts")).unwrap();
+        fs::write(temp.path().join("prompts/x-draft.md"), "Draft {{title}}").unwrap();
+        let base = "2026.12.21-example";
+        let folder = temp.path().join("episodes/published").join(base);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join(format!("{base}.episode-data.md")),
+            "- **Title**: T\n- **Video ID**: dQw4w9WgXcQ\n",
+        )
+        .unwrap();
+        let folder = folder.canonicalize().unwrap();
+
+        // A platform the workspace has a drafting prompt for.
+        let social = |task: &str, replace| Action::MetadataSocial {
+            episode: base.to_owned(),
+            task: task.to_owned(),
+            replace,
+        };
+        for refused in ["linkedin-draft", "chapters", "../x-draft", "--force"] {
+            assert!(
+                social(refused, false).resolve(&config).is_err(),
+                "accepted {refused}"
+            );
+        }
+        let resolved = social("x-draft", false).resolve(&config).unwrap();
+        assert_eq!(
+            resolved.arguments,
+            [
+                option("--episode=", &folder),
+                "--into-record".into(),
+                "--".into(),
+                "x-draft".into()
+            ]
+        );
+        assert_eq!(
+            (resolved.label.as_str(), resolved.section.as_deref()),
+            ("Draft the X post", Some("X"))
+        );
+        assert_eq!(resolved.queue, format!("episode:{base}"));
+        // With captions the prompt gets the transcript; replacing forces.
+        let captions = folder.join(format!("{base}.srt"));
+        fs::write(&captions, "1\n00:00:00,000 --> 00:00:01,000\nHello\n").unwrap();
+        let resolved = social("x-draft", true).resolve(&config).unwrap();
+        assert_eq!(
+            resolved.arguments,
+            [
+                option("--episode=", &folder),
+                "--into-record".into(),
+                option("--transcript=", &captions),
+                "--force".into(),
+                "--".into(),
+                "x-draft".into()
+            ]
+        );
+        assert_eq!(resolved.label, "Redraft the X post");
+
+        // A configured archive.
+        let archive = |name: &str| Action::MetadataArchive {
+            episode: base.to_owned(),
+            archive: name.to_owned(),
+            replace: false,
+        };
+        assert!(archive("elsewhere").resolve(&config).is_err());
+        let resolved = archive("forum").resolve(&config).unwrap();
+        assert_eq!(
+            resolved.arguments,
+            [
+                "--archive=forum".into(),
+                "--into-record".into(),
+                "--".into(),
+                folder.clone().into_os_string()
+            ]
+        );
+        assert_eq!(resolved.section.as_deref(), Some("Forum Archive"));
+
+        // One https address, in a destination the episode's links offer: X,
+        // which has a prompt, and the archive.
+        let posted = |destination: &str, url: &str| Action::EpisodeMarkPosted {
+            episode: base.to_owned(),
+            destination: destination.to_owned(),
+            url: url.to_owned(),
+        };
+        for (destination, url) in [
+            ("X", "http://x.com/a/status/1"),
+            ("X", "javascript:alert(1)"),
+            ("X", "https://x.com/a b"),
+            ("X", "--force"),
+            ("x", "https://x.com/a/status/1"),
+            ("Threads", "https://www.threads.net/@a/post/1"),
+            ("Social Media & Publicity", "https://x.com/a/status/1"),
+        ] {
+            assert!(
+                posted(destination, url).resolve(&config).is_err(),
+                "accepted {destination} {url}"
+            );
+        }
+        let resolved = posted("Forum Archive", " https://forum.invalid/t/1/9\n")
+            .resolve(&config)
+            .unwrap();
+        assert_eq!(
+            resolved.arguments,
+            [
+                "--".into(),
+                folder.into_os_string(),
+                "Forum Archive".into(),
+                "https://forum.invalid/t/1/9".into()
+            ]
+        );
+        assert_eq!(resolved.label, "Record the Forum Archive post");
     }
 
     #[test]
@@ -270,6 +542,7 @@ mod tests {
                 folder.join(format!("{base}.mp4")).into()
             ]
         );
+        assert_eq!(resolved.section, None);
         assert_eq!(resolved.episode.as_deref(), Some(base));
         assert_eq!(resolved.queue, format!("episode:{base}"));
     }

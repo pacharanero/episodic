@@ -18,8 +18,22 @@ CAPTURES.mkdir(parents=True, exist_ok=True)
 
 with tempfile.TemporaryDirectory(prefix="eps-gui-") as temporary:
     workspace = Path(temporary)
+    # A scripted model that answers each drafting prompt with a fixed post.
+    model = workspace / "tools/scripted-model"
+    model.parent.mkdir()
+    model.write_text("""#!/usr/bin/env bash
+prompt=$(cat)
+case "$prompt" in
+  *LinkedIn*) printf 'Careful human review still matters for interoperable records, even when the data moves cleanly between systems.\\n\\nFull episode linked in the comments.\\n' ;;
+  *) printf 'Careful human review still matters for interoperable records.\\n' ;;
+esac
+""")
+    model.chmod(0o755)
+    (workspace / "prompts").mkdir()
+    for task, platform in [("x-draft", "X"), ("linkedin-draft", "LinkedIn")]:
+        (workspace / f"prompts/{task}.md").write_text(f"Write a {platform} post about {{{{title}}}}.\n\n{{{{transcript}}}}\n")
     config = workspace / "eps.toml"
-    config.write_text("""[channel]
+    config.write_text(f"""[channel]
 id = 'synthetic'
 name = 'Synthetic production channel'
 timezone = 'Europe/London'
@@ -33,8 +47,27 @@ guest_url = 'https://vdo.ninja/?room=synthetic-room&push=guest'
 [archive.forum]
 topic_url = 'https://forum.invalid/t/archive/1'
 
+[llm]
+default_profile = 'scripted'
+
+[llm.profiles.scripted]
+provider = 'cli'
+command = '{model}'
+model = 'synthetic-model'
+timeout_seconds = 30
+
 [metadata.social.bluesky-draft]
 max_characters = 300
+
+[metadata.social.x-draft]
+max_characters = 280
+urls = 1
+episode_link = 'end'
+
+[metadata.social.linkedin-draft]
+urls = 0
+must_contain = 'Full episode linked in the comments.'
+episode_link = 'first-comment'
 """)
 
     def image(path, size, colours):
@@ -62,6 +95,8 @@ max_characters = 300
                 "1\n00:00:00,000 --> 00:00:04,000\nWelcome to a synthetic discussion about careful review.\n\n"
                 "2\n00:00:45,000 --> 00:00:50,000\nInteroperable records still need careful human review.\n\n"
                 "3\n00:01:30,000 --> 00:01:33,000\nThanks for listening.\n")
+            (folder / f"{folder.name}.youtube-description.txt").write_text(
+                "A synthetic conversation about careful human review.\n\nChapters\n0:00 Welcome\n0:45 Review\n")
         if stage != "in-planning":
             base = folder.name
             image(folder / f"{base}.thumbnail.png", "1280x720", "#09695d-#1f2933")
@@ -77,10 +112,15 @@ max_characters = 300
         assert url.startswith("http://127.0.0.1:"), "server must print a loopback URL"
         origin, token = url.split("#", 1)
 
-        def current_fingerprint():
-            request = urllib.request.Request(origin + "api/fingerprint", headers={"Authorization": f"Bearer {token}"})
+        def read_api(path):
+            request = urllib.request.Request(origin + path, headers={"Authorization": f"Bearer {token}"})
             with urllib.request.urlopen(request) as response:
-                return json.load(response)["fingerprint"]
+                return json.load(response)
+
+        def current_fingerprint():
+            return read_api("api/fingerprint")["fingerprint"]
+        # Mocked responses below speak the running server's API version.
+        api_version = read_api("api/workspace")["api_version"]
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path="/usr/bin/chromium", args=["--no-sandbox"])
             context = browser.new_context(reduced_motion="reduce", permissions=["clipboard-read", "clipboard-write"])
@@ -156,8 +196,7 @@ max_characters = 300
             assert page.get_by_role("link", name="Skip to episodes").evaluate("node => node === document.activeElement")
             page.keyboard.press("Enter")
             page.get_by_role("button", name="Channel", exact=True).click()
-            page.get_by_role("dialog").wait_for()
-            page.get_by_text("No model profiles configured.").wait_for()
+            page.get_by_role("dialog").get_by_role("cell", name="synthetic-model").wait_for()
             page.keyboard.press("Escape")
             page.get_by_role("textbox", name="Find an episode").fill("published discussion")
             assert page.locator("article.episode").count() == 1
@@ -261,6 +300,9 @@ max_characters = 300
             section.get_by_text("LUFS", exact=False).wait_for()
             assert master.exists()
             page.screenshot(path=str(CAPTURES / "processed.png"), full_page=True)
+            # Every post links to the video, so none is drafted or recorded before upload.
+            for button in ["Preview drafting", "Record the post"]:
+                assert page.get_by_role("button", name=button).count() == 0, f"{button} offered before upload"
 
             page.get_by_role("button", name="Episodes", exact=True).click()
             page.get_by_role("textbox", name="Find an episode").fill("")
@@ -302,12 +344,71 @@ max_characters = 300
             page.keyboard.press("Escape")
             page.get_by_role("button", name="Episodes", exact=True).click()
 
+            # Publicity: posts drafted into the record after a dry run that
+            # names the model, then a post recorded once published by hand.
+            page.get_by_role("textbox", name="Find an episode").fill("published discussion")
+            page.locator(".card-open").click()
+            published = next((workspace / "episodes/published").iterdir())
+            record = published / f"{published.name}.episode-data.md"
+            x = page.locator(".publicity[data-platform='x']")
+            x.get_by_role("button", name="Preview drafting").click()
+            x.get_by_text("Dry run").wait_for()
+            x.get_by_text("synthetic-model", exact=True).wait_for()
+            x.get_by_text("on its own line after the post", exact=False).wait_for()
+            assert "Careful human review" not in record.read_text(), "a dry run asks no model"
+            x.scroll_into_view_if_needed()
+            assert_colour_contrast()
+            page.screenshot(path=str(CAPTURES / "drafting.png"))
+            x.get_by_role("button", name="Draft the X post").click()
+            x.get_by_text("Wrote the X draft.").wait_for(timeout=30000)
+            x.locator(".publicity-text").get_by_text("https://youtu.be/dQw4w9WgXcQ", exact=False).wait_for()
+            assert "Careful human review still matters for interoperable records.\n\nhttps://youtu.be/dQw4w9WgXcQ" in record.read_text()
+
+            linkedin = page.locator(".publicity[data-platform='linkedin']")
+            linkedin.get_by_role("button", name="Preview drafting").click()
+            linkedin.get_by_role("button", name="Draft the LinkedIn post").click()
+            linkedin.get_by_text("Wrote the LinkedIn draft.").wait_for(timeout=30000)
+            linkedin.get_by_role("button", name="Copy comment").click()
+            assert clipboard() == "https://youtu.be/dQw4w9WgXcQ"
+            # Replacing a draft is its own, labelled step.
+            linkedin.get_by_role("button", name="Draft again").click()
+            linkedin.get_by_role("button", name="Preview a new draft").click()
+            linkedin.get_by_text("This replaces the draft in the record", exact=False).wait_for()
+            linkedin.get_by_role("button", name="Replace the LinkedIn draft").wait_for()
+
+            forum = page.locator(".publicity[data-platform='forum archive']")
+            forum.get_by_role("button", name="Preview drafting").click()
+            forum.locator(".plan pre.preview").get_by_text("### Title", exact=False).wait_for()
+            forum.get_by_role("button", name="Draft the Forum Archive post").click()
+            forum.get_by_text("Wrote the Forum Archive draft.").wait_for(timeout=30000)
+            assert "### Video\n\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ" in record.read_text()
+
+            x.get_by_role("button", name="Record the post").click()
+            address = x.get_by_label("Address of the X post")
+            assert address.evaluate("node => node === document.activeElement"), "focus follows the opened form"
+            address.fill("https://x.com/synthetic/status/1")
+            address.press("Enter")
+            x.get_by_text("Post URL: https://x.com/synthetic/status/1", exact=False).wait_for()
+            assert "https://x.com/synthetic/status/1" not in record.read_text(), "Enter previews and never runs"
+            x.get_by_role("button", name="Record the X post").click()
+            x.get_by_role("link", name="View post").wait_for(timeout=30000)
+            assert "- **Post URL**: https://x.com/synthetic/status/1" in record.read_text()
+            page.locator(".tools").scroll_into_view_if_needed()
+            assert_colour_contrast()
+            page.screenshot(path=str(CAPTURES / "publicity.png"), full_page=True)
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "publicity overflows on a phone"
+            page.screenshot(path=str(CAPTURES / "publicity-phone.png"), full_page=True)
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.get_by_role("button", name="Episodes", exact=True).click()
+            page.get_by_role("textbox", name="Find an episode").fill("")
+
             page.route("**/api/workspace", lambda route: route.fulfill(status=500, body="Unavailable"))
             page.get_by_role("button", name="Refresh", exact=True).click()
             page.get_by_role("alert").wait_for()
             page.screenshot(path=str(CAPTURES / "error.png"), full_page=True)
             page.unroute("**/api/workspace")
-            page.route("**/api/workspace", lambda route: route.fulfill(content_type="application/json", body=json.dumps({"api_version": 4, "channel": {"name": "Empty channel", "id": "empty"}, "channel_links": [], "models": [], "actions": [], "episodes": [], "stages": [], "fingerprint": current_fingerprint()})))
+            page.route("**/api/workspace", lambda route: route.fulfill(content_type="application/json", body=json.dumps({"api_version": api_version, "channel": {"name": "Empty channel", "id": "empty"}, "channel_links": [], "models": [], "actions": [], "episodes": [], "stages": [], "fingerprint": current_fingerprint()})))
             page.get_by_role("button", name="Refresh", exact=True).click()
             page.get_by_text("No episode folders yet.", exact=False).wait_for()
             page.screenshot(path=str(CAPTURES / "empty.png"), full_page=True)
@@ -319,7 +420,7 @@ max_characters = 300
             page.get_by_text("come from different builds", exact=False).wait_for()
             # Any render failure lands on the error boundary, with a way out.
             page.unroute("**/api/workspace")
-            broken = {"api_version": 4, "channel": {"name": "Broken", "id": "b"}, "channel_links": [], "models": [], "actions": [], "stages": ["in-planning"], "fingerprint": current_fingerprint(),
+            broken = {"api_version": api_version, "channel": {"name": "Broken", "id": "b"}, "channel_links": [], "models": [], "actions": [], "stages": ["in-planning"], "fingerprint": current_fingerprint(),
                       "episodes": [{"entry": {"base": "2026.01.01-x", "path": "/x", "stage": "in-planning", "date": "2026-01-01"}, "report": None, "error": None, "frames": [], "thumbnail": None, "sources": []}]}
             page.route("**/api/workspace", lambda route: route.fulfill(content_type="application/json", body=json.dumps(broken)))
             page.get_by_role("button", name="Refresh", exact=True).click()

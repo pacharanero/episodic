@@ -1784,6 +1784,10 @@ fn an_x_draft_is_written_into_the_record_with_the_episode_link() {
             .ends_with(".episode-data.md")
     );
     assert_eq!(planned["model"], "test (scripted)");
+    assert_eq!(
+        planned["routing"],
+        serde_json::json!({ "profile": "test", "provider": "cli", "model": "scripted" })
+    );
     assert_eq!(planned["link_after_post"], "https://youtu.be/dQw4w9WgXcQ");
     assert_eq!(planned["first_comment"], Value::Null);
     assert!(
@@ -1809,6 +1813,7 @@ fn an_x_draft_is_written_into_the_record_with_the_episode_link() {
     // A draft in the record is kept, and the model is not asked again.
     let kept = draft(&[]);
     assert_eq!(kept["skipped"], true);
+    assert_eq!(kept["routing"], Value::Null);
     assert_eq!(kept["content"], written["content"]);
     assert_eq!(model_calls(&workspace), 1);
     assert_eq!(fs::read_to_string(&record).unwrap(), after);
@@ -1920,6 +1925,25 @@ fn drafting_into_the_record_refuses_before_asking_a_model() {
         "--into-record",
     ]);
     assert!(error.contains("has no valid Video ID yet"), "{error}");
+
+    // A prompt that reads the transcript says where it comes from.
+    fs::write(
+        workspace.root.join("prompts/linkedin-draft.md"),
+        "Draft a post about {{title}}.\n\n{{transcript}}\n",
+    )
+    .unwrap();
+    let error = refused(&[
+        "metadata",
+        "social",
+        "linkedin-draft",
+        "--episode",
+        episode,
+        "--into-record",
+    ]);
+    assert!(
+        error.contains("the linkedin-draft prompt reads the transcript, and none was given"),
+        "{error}"
+    );
     assert_eq!(model_calls(&workspace), 0);
 
     // A contract that can never be met writes nothing.

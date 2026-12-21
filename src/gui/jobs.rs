@@ -59,6 +59,9 @@ pub struct JobView {
     pub action: &'static str,
     pub label: String,
     pub episode: Option<String>,
+    /// The section of the episode record the job writes, when it writes
+    /// one, such as a platform's post.
+    pub section: Option<String>,
     /// The command line, as it would be typed.
     pub command: String,
     pub state: State,
@@ -81,6 +84,7 @@ pub struct JobSpec {
     pub action: &'static str,
     pub label: String,
     pub episode: Option<String>,
+    pub section: Option<String>,
     pub queue: String,
     pub arguments: Vec<OsString>,
 }
@@ -186,6 +190,7 @@ impl Jobs {
                 action: spec.action,
                 label: spec.label.clone(),
                 episode: spec.episode.clone(),
+                section: spec.section.clone(),
                 command: display(&spec.arguments),
                 state: State::Queued,
                 waiting_for: None,
@@ -614,6 +619,7 @@ mod tests {
             action: "test",
             label: script.to_owned(),
             episode: None,
+            section: None,
             queue: queue.to_owned(),
             arguments: ["-c", script].map(OsString::from).to_vec(),
         })

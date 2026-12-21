@@ -27,18 +27,30 @@ export interface Link {
   url: string;
 }
 
+/** How eps drafts a destination's post into the record. */
+export type Drafting =
+  | { kind: 'social'; task: string }
+  | { kind: 'archive'; archive: string };
+
 export interface Publicity {
   platform: string;
+  /** Whether the record has this destination's section yet. Drafting or recording a post adds it. */
+  in_record: boolean;
   text: string | null;
   text_source: 'draft' | 'title_and_link' | null;
   characters: number;
   max_characters: number | null;
+  /** How `characters` was counted, when not one per character. */
+  counting: string | null;
+  /** The comment that carries the episode link, posted after the post. */
+  first_comment: string | null;
   post_url: Link | null;
   post_date: string | null;
   /** A composer prefilled with the text. */
   compose: Link | null;
   /** Where to paste the text when no composer can be prefilled. */
   paste_into: Link | null;
+  drafting: Drafting | null;
 }
 
 /** A media file in an episode folder that can be processed into the upload master. */
@@ -60,7 +72,7 @@ export interface Entry {
 }
 
 /** Must match `API_VERSION` in src/gui.rs. */
-export const API_VERSION = 4;
+export const API_VERSION = 5;
 
 export type Safety = 'read_only' | 'local_write' | 'remote_write' | 'destructive_local';
 
@@ -176,7 +188,10 @@ export function loadImage(path: string, version: string): Promise<string | null>
 /** The typed actions the server accepts. It builds the command line itself. */
 export type Action =
   | { action: 'episode_new'; date: string; title: string; guest?: string }
-  | { action: 'audio_process'; episode: string; source: string };
+  | { action: 'audio_process'; episode: string; source: string }
+  | { action: 'metadata_social'; episode: string; task: string; replace: boolean }
+  | { action: 'metadata_archive'; episode: string; archive: string; replace: boolean }
+  | { action: 'episode_mark_posted'; episode: string; destination: string; url: string };
 
 /** What `episode new` creates, from its JSON output. */
 export interface NewEpisodePlan {
@@ -194,6 +209,42 @@ export interface MediaPlan {
   applied: boolean;
   skipped: boolean;
   detail: string | null;
+}
+
+/**
+ * A post `metadata social` drafts, from its JSON output. A dry run carries
+ * the prompt in `content`; a finished run, the post.
+ */
+export interface SocialDraft {
+  task: string;
+  output_path: string | null;
+  section: string | null;
+  routing: { profile: string; provider: string; model: string } | null;
+  attempts: number;
+  applied: boolean;
+  skipped: boolean;
+  rejected: string[];
+  content: string;
+  /** The episode link eps adds after the post. */
+  link_after_post: string | null;
+  first_comment: string | null;
+}
+
+/** The archive post `metadata archive` builds from the record. */
+export interface ArchiveDraft {
+  archive: string;
+  section: string;
+  output_path: string | null;
+  applied: boolean;
+  skipped: boolean;
+  content: string;
+}
+
+/** The edits a record update makes, from its JSON output. */
+export interface RecordUpdate {
+  metadata_path: string;
+  applied: boolean;
+  changes: { section: string | null; label: string; from: string; to: string; line: number }[];
 }
 
 /** An action's dry run: its command line and what it would do. */
@@ -214,6 +265,8 @@ export interface Job {
   action: Action['action'];
   label: string;
   episode: string | null;
+  /** The section of the episode record the job writes, such as a platform's post. */
+  section: string | null;
   command: string;
   state: JobState;
   waiting_for: string | null;

@@ -66,7 +66,8 @@ pub struct Publicity {
     /// Where to paste the text when no composer can be prefilled: LinkedIn,
     /// or a forum topic, since Discourse cannot prefill a reply.
     pub paste_into: Option<Link>,
-    /// How eps can draft the post into the record, when it can.
+    /// How eps can draft the post into the record. Offered once the episode
+    /// has a recorded video, since every post links to it.
     pub drafting: Option<Drafting>,
 }
 
@@ -217,7 +218,9 @@ pub fn for_episode(
             .and_then(|policy| policy.social.get(&task))
             .and_then(|limits| limits.max_characters);
         let drafting = platform
-            .filter(|platform| draftable.iter().any(|found| found.task == platform.task))
+            .filter(|platform| {
+                watch.is_some() && draftable.iter().any(|found| found.task == platform.task)
+            })
             .map(|platform| Drafting::Social {
                 task: platform.task,
             });
@@ -279,7 +282,7 @@ pub fn for_episode(
             (Counting::Characters, None),
             (
                 Some(topic),
-                Some(Drafting::Archive {
+                watch.is_some().then(|| Drafting::Archive {
                     archive: name.clone(),
                 }),
                 in_record,
@@ -662,12 +665,14 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(archive.len(), 1);
         assert_eq!(archive[0].text.as_deref(), Some("Archive entry."));
-        // Without a video ID or draft there is nothing to post, so no links.
+        // Without a video ID or draft there is nothing to post, so no links,
+        // and nothing to draft, since every post links to the video.
         let bluesky = &links.publicity[0];
         assert_eq!(
             (bluesky.text.as_deref(), bluesky.compose.is_none()),
             (None, true)
         );
+        assert!(links.publicity.iter().all(|item| item.drafting.is_none()));
     }
 
     #[test]

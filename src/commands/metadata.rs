@@ -33,6 +33,8 @@ pub struct Generated {
     /// The record section the draft goes in, when drafting into the record.
     pub section: Option<String>,
     pub model: String,
+    /// The profile, provider and model, unless an existing artefact was kept.
+    pub routing: Option<llm::Routing>,
     pub attempts: u32,
     pub applied: bool,
     pub skipped: bool,
@@ -167,6 +169,7 @@ pub fn generate(request: &Request, format: OutputFormat) -> Result<()> {
         output_path: Some(output_path.to_path_buf()),
         section: section.map(str::to_owned),
         model: String::new(),
+        routing: None,
         attempts: 0,
         applied: false,
         skipped: true,
@@ -222,6 +225,14 @@ pub fn generate(request: &Request, format: OutputFormat) -> Result<()> {
     }
 
     let template = llm::load_template(&workspace, request.task)?;
+    // The one variable read from a file rather than the record or the
+    // configuration, so say where it comes from.
+    if template.contains("{{transcript}}") && !values.iter().any(|(name, _)| name == "transcript") {
+        bail!(
+            "the {} prompt reads the transcript, and none was given; transcribe the episode, then pass its captions with --transcript",
+            request.task
+        );
+    }
     let prompt = llm::render(&template, &values)?;
 
     let config = channel::load(request.config_path)?;
@@ -239,6 +250,7 @@ pub fn generate(request: &Request, format: OutputFormat) -> Result<()> {
                 output_path,
                 section,
                 model: model.describe(),
+                routing: Some(model.routing()),
                 attempts: 0,
                 applied: false,
                 skipped: false,
@@ -284,6 +296,7 @@ pub fn generate(request: &Request, format: OutputFormat) -> Result<()> {
             output_path,
             section,
             model: model.describe(),
+            routing: Some(model.routing()),
             attempts,
             skipped: false,
             rejected,

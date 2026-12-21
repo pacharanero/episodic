@@ -220,7 +220,7 @@ Generated metadata may use `provider = "cli"`, or Anthropic's native Messages AP
 
 ## Documentation
 
-The [browser workbench preview](docs/gui.md) shows the lifecycle board, episode inspection and model routing locally, and can create an episode and process its audio after showing the dry run. Moving episodes, generating metadata and publishing from the browser are still roadmap work.
+The [browser workbench preview](docs/gui.md) shows the lifecycle board, episode inspection and model routing locally, and can create an episode, process its audio, draft posts into the episode record and record posts published by hand, each after showing the dry run. Moving episodes, generating chapters, tags and descriptions, and publishing from the browser are still roadmap work.
 
 - [Getting started](docs/getting-started.md) covers installation, workspace setup, and the first episode.
 - [First episode](docs/first-episode.md) walks through the local production workflow and guarded upload.

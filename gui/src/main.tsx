@@ -120,7 +120,7 @@ function App() {
           </section>;
         })}</div>}
       </>}
-      {episode && workspace && <EpisodeView item={episode} back={() => setSelected(null)} safety={safetyOf(workspace.actions, 'audio_process')} />}
+      {episode && workspace && <EpisodeView item={episode} back={() => setSelected(null)} actions={workspace.actions} />}
       {selected && workspace && !episode && (busy
         ? <p role="status">Reading episode folders…</p>
         : <p role="status">That episode has moved or disappeared. <Button variant="subtle" onClick={() => setSelected(null)}>Return to episodes</Button></p>)}
